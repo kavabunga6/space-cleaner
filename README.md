@@ -6,6 +6,8 @@
 
 <p align="center">Анализ диска и очистка файлов для Windows, macOS и Linux</p>
 
+<p align="center"><strong>Русский</strong> · <a href="README.en.md" lang="en">English</a></p>
+
 <p align="center">
   <a href="#обзор">Обзор</a> ·
   <a href="#очистка">Очистка</a> ·
