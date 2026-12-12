@@ -1,0 +1,13 @@
+/.tools/
+/target/
+/dist/
+/node_modules/
+/test-results/
+/.idea/
+/.vscode/
+/.codex/
+.env
+.env.*
+Thumbs.db
+.DS_Store
+*.log

@@ -1,0 +1,385 @@
+//! Native Trash only. Neither backend has a permanent-delete fallback.
+use crate::volumes;
+use std::{
+    collections::HashSet,
+    env, fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+// The writable macOS data volume also exposes home directories under the
+// physical APFS path. Apply the same rules through either name.
+fn public_name(path: &str) -> &str {
+    #[cfg(target_os = "macos")]
+    if let Some(name) = path.strip_prefix("/System/Volumes/Data") {
+        if name.starts_with("/Users/") || name.starts_with("/private/var/folders/") {
+            return name;
+        }
+    }
+    path
+}
+
+fn ordinary(path: &str) -> bool {
+    path.starts_with('/')
+        && !path[1..].split('/').any(|p| matches!(p, "" | "." | ".."))
+        && !path.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\u{fffd}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn temp_child(path: &Path) -> bool {
+    // macOS normally gives each user /var/folders/<bucket>/<id>/T/.
+    // Only the system /var alias is accepted. A redirected TMPDIR must not
+    // grant cleanup rights to an arbitrary part of /private/var.
+    let Ok(configured) = env::var("TMPDIR") else {
+        return false;
+    };
+    let configured = configured.trim_end_matches('/');
+    if !ordinary(configured) {
+        return false;
+    }
+    let root = Path::new(public_name(configured));
+    let root = match root.strip_prefix("/var") {
+        Ok(relative) => Path::new("/private/var").join(relative),
+        Err(_) => root.to_owned(),
+    };
+    if !under_temp(path, &root) {
+        return false;
+    }
+    let Ok(resolved) = fs::canonicalize(&root) else {
+        return false;
+    };
+    if resolved.to_str().map(public_name) != root.to_str() {
+        return false;
+    }
+    // SAFETY: geteuid has no pointer arguments.
+    let uid = unsafe { libc::geteuid() };
+    uid != 0
+        && fs::symlink_metadata(&root)
+            .is_ok_and(|meta| meta.is_dir() && meta.uid() == uid && meta.mode() & 0o022 == 0)
+}
+
+#[cfg(target_os = "macos")]
+fn under_temp(path: &Path, root: &Path) -> bool {
+    root.strip_prefix("/private/var/folders")
+        .is_ok_and(|suffix| suffix.components().count() == 3)
+        && matches!(
+            root.file_name().and_then(|n| n.to_str()),
+            Some("T" | "tmp" | "Temp" | "temp")
+        )
+        && path != root
+        && path.starts_with(root)
+}
+
+fn protected(raw: &str) -> bool {
+    let lower = raw.to_lowercase();
+    let path = lower.as_str();
+    let parts: Vec<_> = path[1..].split('/').collect();
+    if parts.len() < 2 {
+        return true;
+    }
+    match parts[0] {
+        "bin" | "boot" | "dev" | "etc" | "lib" | "lib32" | "lib64" | "opt" | "proc" | "root"
+        | "sbin" | "srv" | "sys" | "usr" | "applications" | "cores" | "library" | "network"
+        | "system" | "nix" | "snap" | "lost+found" => return true,
+        "run" if parts[1] != "media" || parts.len() < 5 => return true,
+        "var" | "private" if parts[1] != "tmp" || parts.len() < 3 => {
+            #[cfg(target_os = "macos")]
+            if !temp_child(Path::new(raw)) {
+                return true;
+            }
+            #[cfg(not(target_os = "macos"))]
+            return true;
+        }
+        "users" | "home" | "volumes" | "mnt" | "media" if parts.len() <= 2 => return true,
+        _ => {}
+    }
+    if parts.windows(3).any(|p| p == [".local", "share", "trash"])
+        || parts.iter().any(|p| {
+            matches!(
+                *p,
+                ".trash"
+                    | ".trashes"
+                    | ".spotlight-v100"
+                    | ".fseventsd"
+                    | ".documentrevisions-v100"
+                    | "$recycle.bin"
+                    | "system volume information"
+                    | ".ssh"
+                    | ".gnupg"
+            ) || p.starts_with(".trash-")
+        })
+    {
+        return true;
+    }
+    let target = Path::new(path);
+    if let Ok(home) = env::var("HOME") {
+        let home = PathBuf::from(public_name(&home).to_lowercase());
+        if home.starts_with(target) {
+            return true;
+        }
+        if let Ok(child) = target.strip_prefix(&home) {
+            if matches!(
+                child.to_str(),
+                Some(
+                    "desktop"
+                        | "documents"
+                        | "downloads"
+                        | "pictures"
+                        | "public"
+                        | "music"
+                        | "movies"
+                        | "videos"
+                        | "library"
+                        | "library/caches"
+                        | "library/application support"
+                        | ".config"
+                        | ".cache"
+                        | ".local"
+                        | ".local/share"
+                )
+            ) || child.starts_with("library/keychains")
+                || child.starts_with("library/preferences")
+            {
+                return true;
+            }
+        }
+    }
+    if let Ok(data) = env::var("XDG_DATA_HOME") {
+        let trash = PathBuf::from(data.to_lowercase()).join("trash");
+        if trash.starts_with(target) || target.starts_with(trash) {
+            return true;
+        }
+    }
+    env::current_exe().is_ok_and(|exe| {
+        Path::new(&public_name(&exe.to_string_lossy()).to_lowercase()).starts_with(target)
+    })
+}
+
+/// Cheap guard for the selection UI. The authoritative checks run at action time.
+pub fn blocked(path: &str) -> bool {
+    !ordinary(path) || protected(public_name(path))
+}
+
+fn at_or_above_mount(path: &Path, mounts: &HashSet<String>) -> bool {
+    mounts
+        .iter()
+        .any(|m| Path::new(public_name(m)).starts_with(path))
+}
+
+fn checked_metadata(path: &Path) -> Result<fs::Metadata, String> {
+    let inaccessible = |e| format!("Не удалось проверить «{}». {e}", path.display());
+    let mut prefix = PathBuf::new();
+    let mut parent_device = None;
+    for part in path.components() {
+        prefix.push(part);
+        let meta = fs::symlink_metadata(&prefix).map_err(inaccessible)?;
+        if meta.is_symlink() {
+            return Err(format!("Путь проходит через ссылку — {}", prefix.display()));
+        }
+        if prefix == path {
+            if !meta.is_dir() && !meta.is_file() {
+                return Err("Для очистки доступны только обычные файлы и папки.".into());
+            }
+            if Some(meta.dev()) != parent_device {
+                return Err("Корень тома защищён от очистки.".into());
+            }
+            // SAFETY: geteuid reads the effective user ID, with no pointer arguments.
+            let uid = unsafe { libc::geteuid() };
+            if uid == 0 || meta.uid() != uid {
+                return Err(
+                    "Для очистки выберите собственные файлы и запустите приложение без прав root."
+                        .into(),
+                );
+            }
+            let actual = fs::canonicalize(path).map_err(inaccessible)?;
+            if actual.to_str().map(public_name) != path.to_str().map(public_name) {
+                return Err("Адрес объекта изменился. Повторите анализ.".into());
+            }
+            return Ok(meta);
+        }
+        parent_device = Some(meta.dev());
+    }
+    Err("Пустой путь.".into())
+}
+
+fn inspect<'a>(
+    path: &'a Path,
+    mounts: &HashSet<String>,
+) -> Result<(&'a Path, fs::Metadata), String> {
+    let raw = path.to_str().ok_or("Недопустимая кодировка пути.")?;
+    if blocked(raw) {
+        return Err(format!("Объект защищён от очистки — {raw}"));
+    }
+    let visible = Path::new(public_name(raw));
+    if mounts.is_empty() {
+        return Err("Не удалось проверить подключённые тома. Очистка остановлена.".into());
+    }
+    if at_or_above_mount(visible, mounts) {
+        return Err(format!(
+            "Нельзя переместить том или папку с точкой подключения — {raw}"
+        ));
+    }
+    let meta = checked_metadata(path)?;
+    if visible != path {
+        let alias = checked_metadata(visible)?;
+        if !crate::service::same_file(&alias, &meta) {
+            return Err("Адрес объекта изменился. Повторите анализ.".into());
+        }
+        return Ok((visible, alias));
+    }
+    Ok((visible, meta))
+}
+
+pub fn validate(path: &Path) -> Result<(), String> {
+    inspect(path, &volumes::mount_points()).map(|_| ())
+}
+
+#[cfg(target_os = "linux")]
+fn move_to_trash(path: &Path) -> Result<(), String> {
+    use gtk::gio::{self, prelude::FileExt};
+    gio::File::for_path(path)
+        .trash(None::<&gio::Cancellable>)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn move_to_trash(path: &Path) -> Result<(), String> {
+    use trash::macos::{DeleteMethod, TrashContextExtMacos};
+    let mut context = trash::TrashContext::new();
+    context.set_delete_method(DeleteMethod::NsFileManager);
+    context.delete(path).map_err(|error| error.to_string())
+}
+
+/// Compare each object against the metadata from the confirmation dialog.
+/// A batch can partially succeed.
+pub fn recycle(
+    paths: &[(PathBuf, fs::Metadata)],
+    _hwnd: isize,
+    done: &AtomicU64,
+) -> Result<(), String> {
+    if paths.is_empty() {
+        return Err("Выберите хотя бы один объект.".into());
+    }
+    let mounts = volumes::mount_points();
+    let mut skipped = 0;
+    let mut first_error = String::new();
+    for (source, expected) in paths {
+        let result = inspect(source, &mounts).and_then(|(path, current)| {
+            if !crate::service::same_file(&current, expected) {
+                return Err("Объект изменился. Повторите анализ.".into());
+            }
+            move_to_trash(path)
+        });
+        if let Err(error) = result {
+            if skipped == 0 {
+                let name = source
+                    .file_name()
+                    .unwrap_or(source.as_os_str())
+                    .to_string_lossy();
+                first_error = format!("{name} — {error}");
+            }
+            skipped += 1;
+        }
+        done.fetch_add(1, Ordering::Relaxed);
+    }
+    if skipped > 0 {
+        return Err(format!(
+            "В Корзину перемещено {} из {}. Пропущено {skipped}. {first_error}",
+            paths.len() - skipped,
+            paths.len()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_ambiguous_names_and_sensitive_locations() {
+        for path in [
+            "/",
+            "relative",
+            "/home",
+            "/Users/test",
+            "/Users/test//name",
+            "/tmp/../etc/test",
+            "/tmp/./other",
+            "/tmp/bad\nname",
+            "/tmp/\u{fffd}",
+            "/tmp/a\u{202e}exe",
+            "/usr/local/bin/app",
+            "/etc/config",
+            "/proc/self/fd/1",
+            "/System/Library/data",
+            "/Volumes/Backup",
+            "/Volumes/USB/.Trashes/501/a",
+            "/home/test/.Trash/a",
+            "/home/test/.local/share/Trash/files/a",
+            "/mnt/data/.Trash-1000/files/a",
+            "/home/test/.ssh/key",
+        ] {
+            assert!(blocked(path), "{path}");
+        }
+        assert!(!blocked("/home/test/Downloads/Файл 1.iso"));
+        assert!(!blocked("/Users/test/Library/Caches/example/tmp.bin"));
+    }
+
+    #[test]
+    fn protects_bind_mounts_and_ancestors_only() {
+        let mounts = HashSet::from(["/".into(), "/home/test/data/mount".into()]);
+        for path in ["/home/test/data", "/home/test/data/mount"] {
+            assert!(at_or_above_mount(Path::new(path), &mounts));
+        }
+        for path in [
+            "/home/test/data/mount/file",
+            "/home/test/da",
+            "/home/test/data/mount-2",
+        ] {
+            assert!(!at_or_above_mount(Path::new(path), &mounts));
+        }
+        assert!(inspect(Path::new("/home/test/data/mount"), &mounts).is_err());
+        assert!(inspect(Path::new("/home/test/file"), &HashSet::new()).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn temp_exception_is_scoped_to_children_of_one_private_directory() {
+        let root = Path::new("/private/var/folders/ab/example/T");
+        assert!(under_temp(&root.join("my.tmp"), root));
+        assert!(!under_temp(root, root));
+        assert!(!under_temp(
+            Path::new("/private/var/folders/ab/example/T2/my.tmp"),
+            root
+        ));
+        assert!(!under_temp(
+            Path::new("/private/var/folders/ab/another/T/my.tmp"),
+            root
+        ));
+        assert!(!under_temp(
+            Path::new("/private/var/db/cache"),
+            Path::new("/private/var/db")
+        ));
+        assert_eq!(
+            public_name("/System/Volumes/Data/private/var/folders/ab/example/T"),
+            root.to_str().unwrap()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn protects_physical_apfs_aliases() {
+        assert!(blocked("/System/Volumes/Data/Users/test"));
+        assert!(blocked("/System/Volumes/Data/Users/test/.Trash/item"));
+        assert!(blocked("/System/Volumes/Data/Library/Preferences/test"));
+        assert_eq!(
+            public_name("/System/Volumes/Data/Users/test/Downloads/file"),
+            "/Users/test/Downloads/file"
+        );
+    }
+}

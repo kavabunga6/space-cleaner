@@ -1,0 +1,662 @@
+//! Windows Shell recycling, with a per-item veto on permanent deletion.
+use std::{
+    env, fs,
+    os::windows::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, OnceLock,
+    },
+};
+use windows::{
+    core::{implement, Ref, Result as WinResult, HRESULT, HSTRING, PCWSTR},
+    Win32::{
+        Foundation::{E_ABORT, E_ACCESSDENIED, HWND},
+        Storage::FileSystem::{GetDriveTypeW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM},
+        System::{
+            Com::{
+                CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+            },
+            WindowsProgramming::DRIVE_FIXED,
+        },
+        UI::Shell::{
+            FileOperation, IFileOperation, IFileOperationProgressSink,
+            IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName,
+            COPYENGINE_E_ACCESSDENIED_READONLY, COPYENGINE_E_ACCESS_DENIED_DEST,
+            COPYENGINE_E_ACCESS_DENIED_SRC, COPYENGINE_E_CANCELLED, COPYENGINE_E_FILE_TOO_LARGE,
+            COPYENGINE_E_PATH_NOT_FOUND_SRC, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND,
+            COPYENGINE_E_RECYCLE_FORCE_NUKE, COPYENGINE_E_RECYCLE_PATH_TOO_LONG,
+            COPYENGINE_E_RECYCLE_SIZE_TOO_BIG, COPYENGINE_E_SHARING_VIOLATION_SRC,
+            COPYENGINE_E_USER_CANCELLED, COPYENGINE_S_NOT_HANDLED, COPYENGINE_S_USER_IGNORED,
+            FOFX_ADDUNDORECORD, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_NOERRORUI,
+            FOF_NO_CONNECTED_ELEMENTS, FOF_SILENT, SIGDN_FILESYSPATH,
+            TSF_DELETE_RECYCLE_IF_POSSIBLE,
+        },
+    },
+};
+
+fn device_name(part: &str) -> bool {
+    let stem = part
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "CONIN$" | "CONOUT$" | "PRN" | "AUX" | "NUL"
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|n| {
+            matches!(
+                n,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+}
+
+// Only absolute DOS paths from the index. Do not let the Shell normalize a name
+// to a different object, resolve a device, open a UNC share or address an ADS.
+// The replacement character can indicate a lossy UTF-16 conversion. Also
+// exclude bidi overrides and isolates that may misrepresent a confirmation.
+fn ordinary_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() > 3
+        && b[0].is_ascii_alphabetic()
+        && &b[1..3] == b":\\"
+        && s[3..].split('\\').all(|part| {
+            !part.is_empty()
+                && !part.ends_with(['.', ' '])
+                && !part.contains(['/', ':', '*', '?', '"', '<', '>', '|', '\u{fffd}'])
+                && !part.chars().any(|c| {
+                    c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                })
+                && !device_name(part)
+        })
+}
+
+fn protected(s: &str) -> bool {
+    let lower = s.to_lowercase();
+    let path = Path::new(&lower);
+    let parts: Vec<_> = lower[3..].split('\\').collect();
+    match parts[0] {
+        "windows"
+        | "windows.old"
+        | "program files"
+        | "program files (x86)"
+        | "programdata"
+        | "windowsapps"
+        | "wpsystem"
+        | "system volume information"
+        | "$recycle.bin"
+        | "recovery"
+        | "boot"
+        | "efi"
+        | "config.msi"
+        | "bootmgr"
+        | "pagefile.sys"
+        | "swapfile.sys"
+        | "hiberfil.sys"
+        | "$windows.~bt"
+        | "$winreagent" => return true,
+        "users" if parts.len() <= 2 => return true,
+        _ => {}
+    }
+
+    // Include non-default locations. Protect the profile itself and the main
+    // shell folders, while permitting selection of individual files inside.
+    for key in [
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "ProgramData",
+    ] {
+        if let Ok(value) = env::var(key) {
+            let reserved = PathBuf::from(value.to_lowercase());
+            if path.starts_with(&reserved) || reserved.starts_with(path) {
+                return true;
+            }
+        }
+    }
+    for key in [
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PUBLIC",
+        "OneDrive",
+    ] {
+        if let Ok(value) = env::var(key) {
+            if Path::new(&value.to_lowercase()).starts_with(path) {
+                return true;
+            }
+        }
+    }
+    if let Ok(profile) = env::var("USERPROFILE") {
+        if let Ok(child) = path.strip_prefix(profile.to_lowercase()) {
+            if matches!(
+                child.to_str(),
+                Some(
+                    "desktop"
+                        | "documents"
+                        | "downloads"
+                        | "pictures"
+                        | "videos"
+                        | "music"
+                        | r"appdata\locallow"
+                )
+            ) || child.starts_with(r"appdata\local\microsoft\windows")
+                || child.starts_with(r"appdata\roaming\microsoft\windows")
+            {
+                return true;
+            }
+        }
+    }
+    let name = parts.last().copied().unwrap_or_default();
+    name.starts_with("ntuser.dat")
+        || name.starts_with("usrclass.dat")
+        || env::current_exe()
+            .is_ok_and(|exe| Path::new(&exe.to_string_lossy().to_lowercase()).starts_with(path))
+}
+
+// Cheap path-only guard for checkboxes. Validation against the live
+// filesystem still happens before confirmation and in the shell callback.
+pub fn blocked(path: &str) -> bool {
+    !ordinary_path(path) || protected(path)
+}
+
+pub fn validate(path: &Path) -> Result<(), String> {
+    let s = path.to_str().filter(|s| ordinary_path(s)).ok_or(
+        "Выберите файл или папку на локальном диске. Корни дисков и особые пути недоступны.",
+    )?;
+    if protected(s) {
+        return Err(format!("Объект защищён от очистки — {s}"));
+    }
+    if unsafe { GetDriveTypeW(&HSTRING::from(&s[..3])) } != DRIVE_FIXED {
+        return Err("Для очистки нужен локальный несъёмный диск с корзиной.".into());
+    }
+
+    let inaccessible = |e| format!("Не удалось проверить «{s}». {e}");
+    let mut prefix = PathBuf::from(&s[..3]);
+    for part in s[3..].split('\\') {
+        prefix.push(part);
+        let attr = fs::symlink_metadata(&prefix)
+            .map_err(inaccessible)?
+            .file_attributes();
+        if attr & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(format!(
+                "Путь проходит через ссылку или точку подключения — {}",
+                prefix.display()
+            ));
+        }
+        if prefix == path && attr & FILE_ATTRIBUTE_SYSTEM.0 != 0 {
+            return Err(format!("Системный объект защищён от очистки — {s}"));
+        }
+    }
+    // Reject short names (PROGRA~1), substituted drives and other aliases
+    // that could otherwise bypass the directory protections above.
+    let actual = fs::canonicalize(path).map_err(inaccessible)?;
+    let real = actual.to_string_lossy();
+    if !real
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&real)
+        .eq_ignore_ascii_case(s)
+    {
+        return Err(format!(
+            "Адрес объекта изменился. Повторите сканирование — {s}"
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Outcome {
+    failure: OnceLock<String>,
+    approved: AtomicBool,
+    destination: AtomicBool,
+}
+
+fn shell_reason(code: HRESULT) -> String {
+    let message = match code {
+        COPYENGINE_E_RECYCLE_SIZE_TOO_BIG | COPYENGINE_E_FILE_TOO_LARGE => {
+            "Размер объекта превышает лимит Корзины."
+        }
+        COPYENGINE_E_RECYCLE_FORCE_NUKE | COPYENGINE_E_RECYCLE_BIN_NOT_FOUND => {
+            "Корзина недоступна на этом диске."
+        }
+        COPYENGINE_E_RECYCLE_PATH_TOO_LONG => "Путь слишком длинный для Корзины.",
+        COPYENGINE_E_SHARING_VIOLATION_SRC => "Файл занят. Закройте использующее его приложение.",
+        COPYENGINE_E_ACCESS_DENIED_SRC
+        | COPYENGINE_E_ACCESS_DENIED_DEST
+        | COPYENGINE_E_ACCESSDENIED_READONLY
+        | E_ACCESSDENIED => "Нет прав для перемещения.",
+        COPYENGINE_E_PATH_NOT_FOUND_SRC => "Объект больше не существует.",
+        COPYENGINE_E_CANCELLED | COPYENGINE_E_USER_CANCELLED | E_ABORT => "Перемещение отменено.",
+        COPYENGINE_S_USER_IGNORED | COPYENGINE_S_NOT_HANDLED => "Windows пропустила объект.",
+        _ => return format!("{} ({code:?})", code.message().trim()),
+    };
+    message.into()
+}
+
+impl Outcome {
+    fn finish(
+        &self,
+        operation: WinResult<()>,
+        aborted: WinResult<bool>,
+        source: impl FnOnce() -> std::io::Result<fs::Metadata>,
+    ) -> Result<(), String> {
+        if let Some(reason) = self.failure.get() {
+            return Err(reason.clone());
+        }
+        operation.map_err(|e| shell_reason(e.code()))?;
+        if aborted.map_err(|e| shell_reason(e.code()))? || !self.approved.load(Ordering::Acquire) {
+            return Err("Windows прервала перемещение.".into());
+        }
+        if self.destination.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        // The Shell can return S_OK without a destination IShellItem. Only
+        // accept that result when the approved source really disappeared.
+        match source() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Не удалось проверить результат. {e}")),
+            Ok(_) => Err("Объект остался на месте. Возможно, он используется.".into()),
+        }
+    }
+}
+
+#[implement(IFileOperationProgressSink)]
+struct RecycleOnly {
+    expected: PathBuf,
+    confirmed: fs::Metadata,
+    outcome: Arc<Outcome>,
+}
+
+type Item<'a> = Ref<'a, IShellItem>;
+
+fn shell_path_matches(item: &IShellItem, expected: &Path) -> bool {
+    // GetDisplayName allocates with the COM task allocator.
+    unsafe {
+        let Ok(ptr) = item.GetDisplayName(SIGDN_FILESYSPATH) else {
+            return false;
+        };
+        if ptr.is_null() {
+            return false;
+        }
+        let s = ptr.to_string();
+        CoTaskMemFree(Some(ptr.0.cast()));
+        s.is_ok_and(|s| s.eq_ignore_ascii_case(&expected.to_string_lossy()))
+    }
+}
+
+impl IFileOperationProgressSink_Impl for RecycleOnly_Impl {
+    fn PreDeleteItem(&self, flags: u32, item: Item<'_>) -> WinResult<()> {
+        // FOFX_RECYCLEONDELETE alone is not a guarantee. A per-volume size
+        // limit or a disabled bin can make the Shell plan a direct delete.
+        let failure = if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+            Some("Корзина недоступна или объект превышает её лимит. Безвозвратное удаление не выполнялось.".to_owned())
+        } else if !item
+            .as_ref()
+            .is_some_and(|i| shell_path_matches(i, &self.expected))
+        {
+            Some("Проводник вернул другой путь. Повторите сканирование.".to_owned())
+        } else {
+            check_confirmed(&self.expected, &self.confirmed).err()
+        };
+        if let Some(reason) = failure {
+            let _ = self.outcome.failure.set(reason);
+            return Err(E_ABORT.into());
+        }
+        self.outcome.approved.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    fn PostDeleteItem(&self, _: u32, _: Item<'_>, status: HRESULT, new: Item<'_>) -> WinResult<()> {
+        if status.is_err() || matches!(status, COPYENGINE_S_USER_IGNORED | COPYENGINE_S_NOT_HANDLED)
+        {
+            let _ = self.outcome.failure.set(shell_reason(status));
+        } else if !new.is_null() {
+            self.outcome.destination.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    fn StartOperations(&self) -> WinResult<()> {
+        Ok(())
+    }
+    fn FinishOperations(&self, _: HRESULT) -> WinResult<()> {
+        Ok(())
+    }
+    fn ResetTimer(&self) -> WinResult<()> {
+        Ok(())
+    }
+    fn PauseTimer(&self) -> WinResult<()> {
+        Ok(())
+    }
+    fn ResumeTimer(&self) -> WinResult<()> {
+        Ok(())
+    }
+    fn UpdateProgress(&self, _: u32, _: u32) -> WinResult<()> {
+        Ok(())
+    }
+    fn PreRenameItem(&self, _: u32, _: Item<'_>, _: &PCWSTR) -> WinResult<()> {
+        Err(E_ABORT.into())
+    }
+    fn PreNewItem(&self, _: u32, _: Item<'_>, _: &PCWSTR) -> WinResult<()> {
+        Err(E_ABORT.into())
+    }
+    fn PreCopyItem(&self, _: u32, _: Item<'_>, _: Item<'_>, _: &PCWSTR) -> WinResult<()> {
+        Err(E_ABORT.into())
+    }
+    fn PreMoveItem(&self, _: u32, _: Item<'_>, _: Item<'_>, _: &PCWSTR) -> WinResult<()> {
+        Err(E_ABORT.into())
+    }
+    fn PostRenameItem(
+        &self,
+        _: u32,
+        _: Item<'_>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Item<'_>,
+    ) -> WinResult<()> {
+        Ok(())
+    }
+    fn PostNewItem(
+        &self,
+        _: u32,
+        _: Item<'_>,
+        _: &PCWSTR,
+        _: &PCWSTR,
+        _: u32,
+        _: HRESULT,
+        _: Item<'_>,
+    ) -> WinResult<()> {
+        Ok(())
+    }
+    fn PostCopyItem(
+        &self,
+        _: u32,
+        _: Item<'_>,
+        _: Item<'_>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Item<'_>,
+    ) -> WinResult<()> {
+        Ok(())
+    }
+    fn PostMoveItem(
+        &self,
+        _: u32,
+        _: Item<'_>,
+        _: Item<'_>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Item<'_>,
+    ) -> WinResult<()> {
+        Ok(())
+    }
+}
+
+struct Apartment;
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
+fn check_confirmed(path: &Path, confirmed: &fs::Metadata) -> Result<(), String> {
+    validate(path)?;
+    let current = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if current.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_SYSTEM.0) != 0
+        || !crate::service::same_file(&current, confirmed)
+    {
+        return Err("Объект изменился. Повторите анализ.".into());
+    }
+    Ok(())
+}
+
+// PreDeleteItem vetoes cancel the whole pending Shell queue. Isolating
+// each item avoids replaying any potentially completed operation.
+fn recycle_one(path: &Path, confirmed: &fs::Metadata, hwnd: isize) -> Result<(), String> {
+    check_confirmed(path, confirmed)?;
+    let shell_error = |e: windows::core::Error| shell_reason(e.code());
+    let outcome = Arc::new(Outcome::default());
+    unsafe {
+        let op: IFileOperation =
+            CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER).map_err(shell_error)?;
+        if hwnd != 0 {
+            op.SetOwnerWindow(HWND(hwnd as _)).map_err(shell_error)?;
+        }
+        op.SetOperationFlags(
+            FOFX_RECYCLEONDELETE
+                | FOFX_ADDUNDORECORD
+                | FOF_NO_CONNECTED_ELEMENTS
+                | FOF_SILENT
+                | FOF_NOERRORUI
+                | FOFX_EARLYFAILURE,
+        )
+        .map_err(shell_error)?;
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)
+            .map_err(shell_error)?;
+        let guard: IFileOperationProgressSink = RecycleOnly {
+            expected: path.to_owned(),
+            confirmed: confirmed.clone(),
+            outcome: outcome.clone(),
+        }
+        .into();
+        op.DeleteItem(&item, &guard).map_err(shell_error)?;
+        let result = op.PerformOperations();
+        let aborted = op.GetAnyOperationsAborted().map(|value| value.as_bool());
+        outcome.finish(result, aborted, || fs::symlink_metadata(path))
+    }
+}
+
+fn recycle_each(
+    paths: &[(PathBuf, fs::Metadata)],
+    done: &AtomicU64,
+    mut operation: impl FnMut(&Path, &fs::Metadata) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut skipped = 0;
+    let mut first_error = String::new();
+    for (path, confirmed) in paths {
+        if let Err(reason) = operation(path, confirmed) {
+            if skipped == 0 {
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                first_error = format!("{name} — {reason}");
+            }
+            skipped += 1;
+        }
+        done.fetch_add(1, Ordering::Relaxed);
+    }
+    if skipped > 0 {
+        return Err(format!(
+            "В Корзину перемещено {} из {}. Пропущено {skipped}. {first_error}",
+            paths.len() - skipped,
+            paths.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Call from an STA or a fresh worker thread, after explicit user confirmation.
+/// A batch is not atomic. Refresh the index even if Windows reports an error.
+pub fn recycle(
+    paths: &[(PathBuf, fs::Metadata)],
+    hwnd: isize,
+    done: &AtomicU64,
+) -> Result<(), String> {
+    if paths.is_empty() {
+        return Err("Выберите хотя бы один объект.".into());
+    }
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+        .ok()
+        .map_err(|e| format!("Не удалось подключиться к Корзине. {e}"))?;
+    let _apartment = Apartment;
+    recycle_each(paths, done, |path, confirmed| {
+        recycle_one(path, confirmed, hwnd)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_roots_and_ambiguous_names() {
+        for s in [
+            r"C:\",
+            r".\one",
+            r"\\server\share\x",
+            r"\\?\D:\dir",
+            r"C:relative",
+            r"D:\temp\..\Windows",
+            r"D:\file:stream",
+            r"D:\dir.\name",
+            "D:\\name\0more",
+            r"D:\folder\*",
+            r"D:\folder\name ",
+            r"D:\tmp\CON.txt",
+            r"D:\nul",
+            r"D:\Lpt².exe",
+            r"D:\COM1\item",
+            "D:\\bad\u{fffd}name",
+            "D:\\file\u{202e}exe",
+        ] {
+            assert!(!ordinary_path(s), "{s}");
+        }
+        assert!(ordinary_path(r"D:\Фото\2026.12\Снимок.png"));
+    }
+
+    #[test]
+    fn protects_system_and_profiles_but_allows_user_data() {
+        for s in [
+            r"C:\WiNdOwS\System32\x",
+            r"C:\Program Files\a",
+            r"D:\$Recycle.Bin\x",
+            r"D:\System Volume Information",
+            r"C:\Users",
+            r"C:\Users\name",
+            r"C:\pagefile.sys",
+        ] {
+            assert!(protected(s), "{s}");
+        }
+        assert!(!protected(r"D:\Users\example\Downloads\file.iso"));
+        assert!(!protected(r"D:\Windows_backup\file.tmp"));
+    }
+
+    #[test]
+    fn vetoes_permanent_deletion_without_touching_files() {
+        let outcome = Arc::new(Outcome::default());
+        let sink: IFileOperationProgressSink = RecycleOnly {
+            expected: PathBuf::from(r"D:\file.iso"),
+            confirmed: fs::symlink_metadata(env::current_exe().unwrap()).unwrap(),
+            outcome: outcome.clone(),
+        }
+        .into();
+        let error = unsafe { sink.PreDeleteItem(0, None) }.unwrap_err();
+        assert_eq!(error.code(), E_ABORT);
+        assert!(outcome.failure.get().unwrap().contains("Безвозвратное"));
+        assert!(!outcome.approved.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn missing_destination_is_valid_only_after_a_successful_recycle() {
+        let outcome = Arc::new(Outcome::default());
+        let sink: IFileOperationProgressSink = RecycleOnly {
+            expected: PathBuf::from(r"D:\file.iso"),
+            confirmed: fs::symlink_metadata(env::current_exe().unwrap()).unwrap(),
+            outcome: outcome.clone(),
+        }
+        .into();
+        let absent = || Err(std::io::ErrorKind::NotFound.into());
+        unsafe {
+            sink.PostDeleteItem(0, None, HRESULT(0), None).unwrap();
+        }
+        assert!(outcome.finish(Ok(()), Ok(false), absent).is_err());
+        outcome.approved.store(true, Ordering::Release);
+        assert!(outcome.finish(Ok(()), Ok(false), absent).is_ok());
+        assert!(outcome.finish(Ok(()), Ok(true), absent).is_err());
+        assert!(outcome
+            .finish(Ok(()), Ok(false), || fs::symlink_metadata(
+                env::current_exe()?
+            ))
+            .is_err());
+        assert!(outcome
+            .finish(Ok(()), Ok(false), || Err(
+                std::io::ErrorKind::PermissionDenied.into()
+            ))
+            .is_err());
+    }
+
+    #[test]
+    fn locked_files_report_the_shell_error_without_aborting_the_callback() {
+        let outcome = Arc::new(Outcome::default());
+        let sink: IFileOperationProgressSink = RecycleOnly {
+            expected: PathBuf::from(r"D:\file.iso"),
+            confirmed: fs::symlink_metadata(env::current_exe().unwrap()).unwrap(),
+            outcome: outcome.clone(),
+        }
+        .into();
+        unsafe {
+            sink.PostDeleteItem(0, None, COPYENGINE_E_SHARING_VIOLATION_SRC, None)
+                .unwrap();
+        }
+        let error = outcome
+            .finish(Ok(()), Ok(true), || unreachable!())
+            .unwrap_err();
+        assert!(error.contains("занят"));
+        assert!(shell_reason(COPYENGINE_E_RECYCLE_SIZE_TOO_BIG).contains("лимит"));
+    }
+
+    #[test]
+    fn batch_continues_after_skips_and_counts_every_attempt_once() {
+        let paths = ["missing.tmp", "ok.tmp", "locked.tmp", "last.tmp"].map(PathBuf::from);
+        let stamp = fs::symlink_metadata(env::current_exe().unwrap()).unwrap();
+        let confirmed = paths.clone().map(|path| (path, stamp.clone()));
+        let progress = AtomicU64::new(7);
+        let mut attempted = Vec::new();
+        let report = recycle_each(&confirmed, &progress, |path, original| {
+            assert!(std::ptr::eq(original, &confirmed[attempted.len()].1));
+            attempted.push(path.to_owned());
+            if path == paths[0] || path == paths[2] {
+                Err("Пропуск".into())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+        assert_eq!(attempted, paths);
+        assert_eq!(progress.load(Ordering::Relaxed), 11);
+        assert!(report.contains("2 из 4") && report.contains("missing.tmp"));
+    }
+
+    #[test]
+    fn verifies_shell_item_identity_without_scheduling_any_operation() {
+        let exe = env::current_exe().unwrap();
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let _apartment = Apartment;
+            let item: IShellItem =
+                SHCreateItemFromParsingName(&HSTRING::from(exe.as_os_str()), None).unwrap();
+            assert!(shell_path_matches(&item, &exe));
+            assert!(!shell_path_matches(&item, &exe.with_extension("other")));
+            let outcome = Arc::new(Outcome::default());
+            let sink: IFileOperationProgressSink = RecycleOnly {
+                confirmed: fs::symlink_metadata(&exe).unwrap(),
+                expected: exe,
+                outcome: outcome.clone(),
+            }
+            .into();
+            let error = sink
+                .PreDeleteItem(TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32, &item)
+                .unwrap_err();
+            assert_eq!(error.code(), E_ABORT);
+            assert!(outcome.failure.get().unwrap().contains("защищён"));
+        }
+    }
+}
