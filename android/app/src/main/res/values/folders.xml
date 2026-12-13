@@ -1,0 +1,7 @@
+<resources>
+    <string name="folder_selected">Выбрано %1$d</string>
+    <string name="folder_found">Найдено файлов · %1$d</string>
+    <string name="folder_partial">%1$s · Частично</string>
+    <string name="folder_removing">Удаление · %1$d из %2$d</string>
+    <string name="folder_order">%1$s %2$s</string>
+</resources>

@@ -4,14 +4,16 @@
 
 <h1 align="center">Space Cleaner</h1>
 
-<p align="center">Disk usage analysis and file cleanup for Windows, macOS, and Linux</p>
+<p align="center">Find large files and free up space on Windows, macOS, Linux and Android</p>
 
 <p align="center"><a href="README.md" lang="ru">Русский</a> · <strong>English</strong></p>
 
 <p align="center">
+  <a href="#installation">Installation</a> ·
   <a href="#overview">Overview</a> ·
   <a href="#cleanup">Cleanup</a> ·
   <a href="#windows-tools">Windows tools</a> ·
+  <a href="android/README.en.md">Android 11+</a> ·
   <a href="#build-from-source">Build from source</a> ·
   <a href="#development">Development</a>
 </p>
@@ -23,6 +25,23 @@ The app currently has a **Russian interface**. This guide includes the Russian l
 ![Disk usage tree with an expanded folder, file sizes, and a radial disk map](docs/screenshots/analysis.png)
 
 *All screenshots use sample data. The file sizes and scan times are illustrative.*
+
+## Installation
+
+Choose a file under **Releases → Assets**. The accompanying `SHA256SUMS.txt` lists checksums for all four downloads. Before publication you can get test builds from a successful run under **Actions → Build and release → Artifacts**.
+
+| Platform | File | How to run |
+| --- | --- | --- |
+| Windows x64 | `SpaceCleaner-windows-x64.exe` | Run the executable. Microsoft Edge WebView2 Runtime is required. |
+| macOS 13+, Apple Silicon and Intel | `SpaceCleaner-macos-universal.zip` | Extract the archive and move `Space Cleaner.app` to Applications. |
+| Linux x86_64 | `SpaceCleaner-linux-x86_64.tar.gz` | Extract the archive and run `./space-cleaner`. The binary is built on Ubuntu 24.04 and requires GTK 3 and WebKitGTK 4.1. |
+| [Android 11+](android/README.en.md) | `SpaceCleaner-android-debug.apk` | Open the APK on your device. This is a **Debug** build with debugging enabled. |
+
+**First launch on macOS.** The app uses an ad hoc signature without Developer ID or Apple notarization. If macOS cannot verify the developer, try opening the app once. If you trust the source, go to **System Settings → Privacy & Security → Open Anyway** and confirm. Managed Macs may restrict this option. See [Apple’s instructions](https://support.apple.com/en-us/102445).
+
+**On Android**, sort files by size, name or modification date. Long press a row to start selecting files, then tap other rows. Deleting files from the folder browser bypasses the trash after confirmation. See the [mobile guide](android/README.en.md) for screenshots and details.
+
+> GitHub Actions signs Android Debug APKs with temporary test keys. Android blocks in-place updates when the signatures differ. Uninstalling the previous app to install another build resets app settings and saved permissions.
 
 ## Overview
 
@@ -116,14 +135,27 @@ Install the Xcode Command Line Tools and run the build script on a Mac.
 bash scripts/build-macos.sh
 ```
 
-The script builds a universal app for Apple Silicon and Intel, verifies both architectures, and applies an ad hoc signature. Extract `dist/SpaceCleaner-macos-universal.zip` and move `Space Cleaner.app` to Applications. The script does not perform Developer ID signing or notarization. macOS may ask for permission to scan protected folders.
+The script builds `dist/SpaceCleaner-macos-universal.zip`, extracts the archive and verifies both architectures, executable permissions and the signature. macOS may request permission to scan protected folders.
+
+### Android
+
+Install JDK 17 and Android SDK Platform 36. The [Debug APK instructions](android/README.en.md#build) include commands for Windows, macOS and Linux.
+
+## Releasing a version
+
+The [GitHub Actions workflow](.github/workflows/release.yml) produces **Release** builds for Windows, Linux and macOS and a **Debug** APK for Android. It requires no permanent signing keys or repository secrets.
+
+1. To test a build, choose **Actions → Build and release → Run workflow** on `main`. A successful run provides four artifacts and their checksums. Manual runs do not create releases.
+2. Check the versions in [Cargo.toml](Cargo.toml) and [android/app/build.gradle](android/app/build.gradle). Increment `versionCode` for Android updates. The tag identifies the combined release and leaves the versions in the source files unchanged.
+3. Push a tag in the form `vX.Y.Z` on the intended commit. For example, for version 1.2.3 run `git tag v1.2.3` followed by `git push origin v1.2.3`. After all checks pass, the workflow creates a **draft** containing the four assets and `SHA256SUMS.txt`.
+4. Review the attachments and release notes under **Releases**, then click **Publish release**.
 
 ## Development
 
 - The [scanner](src/scan.rs) walks directories in parallel. The [subtree refresh code](src/scan/refresh.rs) updates the index after changes.
 - The [service](src/service.rs) connects the interface to Rust and checks that selected items are still current before acting on them.
 - The [interface](ui) runs in the system WebView using Wry and Tao. The [Windows tools](src/system) are compiled only on Windows.
-- To build for all three platforms, start the [GitHub Actions workflow](.github/workflows/desktop.yml) from **Actions → Desktop → Run workflow**.
+- The [mobile app](android) uses Java 17 and native Android APIs. Analysis runs on the device.
 
 ### Rust checks
 

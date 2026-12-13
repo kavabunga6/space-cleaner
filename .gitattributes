@@ -3,3 +3,7 @@
 *.command text eol=lf
 *.png binary
 *.ico binary
+*.jar binary
+android/gradlew text eol=lf
+android/gradlew.bat text eol=crlf
+*.yml text eol=lf
