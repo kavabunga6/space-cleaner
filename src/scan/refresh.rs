@@ -37,7 +37,6 @@ impl Index {
             *self = fresh;
             return Ok(());
         }
-        #[cfg(unix)]
         if self.device != fresh.device {
             return Err(tr!(
                 "Папка теперь находится на другом томе.",
@@ -125,6 +124,7 @@ impl Index {
                     let fresh = &replacement.as_ref().unwrap().1;
                     skipped = fresh.dirs[0].skipped;
                     entry.modified = fresh.entries[0].modified;
+                    entry.file_id = fresh.entries[0].file_id;
                 } else {
                     summary.skipped += u64::from(skipped);
                 }

@@ -1,7 +1,11 @@
 //! Windows Shell recycling, with a per-item veto on permanent deletion.
+use crate::scan::windows::Identity;
 use std::{
     env, fs,
-    os::windows::fs::MetadataExt,
+    os::windows::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -11,7 +15,10 @@ use std::{
 use windows::{
     core::{implement, Ref, Result as WinResult, HRESULT, HSTRING, PCWSTR},
     Win32::{
-        Foundation::{E_ABORT, E_ACCESSDENIED, HWND},
+        Foundation::{
+            ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_NAME, ERROR_SHARING_VIOLATION, E_ABORT,
+            E_ACCESSDENIED, E_INVALIDARG, HWND, MAX_PATH,
+        },
         Storage::FileSystem::{GetDriveTypeW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM},
         System::{
             Com::{
@@ -25,6 +32,7 @@ use windows::{
             IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName,
             COPYENGINE_E_ACCESSDENIED_READONLY, COPYENGINE_E_ACCESS_DENIED_DEST,
             COPYENGINE_E_ACCESS_DENIED_SRC, COPYENGINE_E_CANCELLED, COPYENGINE_E_FILE_TOO_LARGE,
+            COPYENGINE_E_NEWFILE_NAME_TOO_LONG, COPYENGINE_E_NEWFOLDER_NAME_TOO_LONG,
             COPYENGINE_E_PATH_NOT_FOUND_SRC, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND,
             COPYENGINE_E_RECYCLE_FORCE_NUKE, COPYENGINE_E_RECYCLE_PATH_TOO_LONG,
             COPYENGINE_E_RECYCLE_SIZE_TOO_BIG, COPYENGINE_E_SHARING_VIOLATION_SRC,
@@ -34,6 +42,10 @@ use windows::{
             TSF_DELETE_RECYCLE_IF_POSSIBLE,
         },
     },
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetLongPathNameW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
 fn device_name(part: &str) -> bool {
@@ -236,6 +248,13 @@ struct Outcome {
     destination: AtomicBool,
 }
 
+fn long_path_error() -> &'static str {
+    tr!(
+        "Проводник не может переместить объект в Корзину с таким длинным путём. Сократите имя или путь и обновите папку.",
+        "File Explorer cannot recycle an item with a path this long. Shorten the name or path and refresh the folder."
+    )
+}
+
 fn shell_reason(code: HRESULT) -> String {
     let message = match code {
         COPYENGINE_E_RECYCLE_SIZE_TOO_BIG | COPYENGINE_E_FILE_TOO_LARGE => {
@@ -250,10 +269,10 @@ fn shell_reason(code: HRESULT) -> String {
                 "The Recycle Bin is unavailable on this drive."
             )
         }
-        COPYENGINE_E_RECYCLE_PATH_TOO_LONG => tr!(
-            "Путь слишком длинный для Корзины.",
-            "The path is too long for the Recycle Bin."
-        ),
+        COPYENGINE_E_RECYCLE_PATH_TOO_LONG
+        | COPYENGINE_E_NEWFILE_NAME_TOO_LONG
+        | COPYENGINE_E_NEWFOLDER_NAME_TOO_LONG => long_path_error(),
+        e if e == HRESULT::from_win32(ERROR_FILENAME_EXCED_RANGE.0) => long_path_error(),
         COPYENGINE_E_SHARING_VIOLATION_SRC => tr!(
             "Файл занят. Закройте использующее его приложение.",
             "This file is in use. Close the app using it."
@@ -322,10 +341,48 @@ struct RecycleOnly {
     language: crate::i18n::Language,
     expected: PathBuf,
     confirmed: fs::Metadata,
+    file_id: Identity,
     outcome: Arc<Outcome>,
 }
 
 type Item<'a> = Ref<'a, IShellItem>;
+
+fn matches_path(candidate: &str, expected: &Path) -> bool {
+    let Some(expected) = expected.to_str() else {
+        return false;
+    };
+    let candidate = candidate.strip_prefix(r"\\?\").unwrap_or(candidate);
+    if !ordinary_path(candidate)
+        || !ordinary_path(expected)
+        || !candidate[..1].eq_ignore_ascii_case(&expected[..1])
+    {
+        return false;
+    }
+    // Keep component case significant even on Windows. Directories with
+    // case-sensitive lookup can contain different files named Foo and foo.
+    let same = |name: &str| {
+        name.get(..1)
+            .is_some_and(|drive| drive.eq_ignore_ascii_case(&expected[..1]))
+            && name.get(1..) == Some(&expected[1..])
+    };
+    if same(candidate) {
+        return true;
+    }
+    // For long paths SIGDN_FILESYSPATH can return an 8.3 alias even when
+    // IShellItem holds the full name. Expand only this Shell-provided name.
+    // GetLongPathNameW preserves path components rather than resolving links.
+    let input = HSTRING::from(format!(r"\\?\{candidate}"));
+    let mut buffer = vec![0u16; expected.encode_utf16().count() + r"\\?\".len() + 1];
+    // SAFETY: HSTRING provides a terminated string. The API receives the
+    // output capacity in UTF-16 units, including space for the terminator.
+    let n = unsafe { GetLongPathNameW(input.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) }
+        as usize;
+    if n == 0 || n >= buffer.len() {
+        return false;
+    }
+    String::from_utf16(&buffer[..n])
+        .is_ok_and(|expanded| expanded.strip_prefix(r"\\?\").is_some_and(same))
+}
 
 fn shell_path_matches(item: &IShellItem, expected: &Path) -> bool {
     // GetDisplayName allocates with the COM task allocator.
@@ -338,7 +395,23 @@ fn shell_path_matches(item: &IShellItem, expected: &Path) -> bool {
         }
         let s = ptr.to_string();
         CoTaskMemFree(Some(ptr.0.cast()));
-        s.is_ok_and(|s| s.eq_ignore_ascii_case(&expected.to_string_lossy()))
+        s.is_ok_and(|s| matches_path(&s, expected))
+    }
+}
+
+fn unexpected_path(path: &Path) -> String {
+    if path.as_os_str().encode_wide().count() >= MAX_PATH as usize {
+        tr!(
+            "Проводник не подтвердил полный путь. Обновите папку или сократите путь.",
+            "File Explorer could not confirm the full path. Refresh the folder or shorten the path."
+        )
+        .into()
+    } else {
+        tr!(
+            "Проводник вернул другой путь. Повторите сканирование.",
+            "File Explorer returned a different path. Scan again."
+        )
+        .into()
     }
 }
 
@@ -357,13 +430,9 @@ impl IFileOperationProgressSink_Impl for RecycleOnly_Impl {
                 .as_ref()
                 .is_some_and(|i| shell_path_matches(i, &self.expected))
             {
-                let reason = tr!(
-                    "Проводник вернул другой путь. Повторите сканирование.",
-                    "File Explorer returned a different path. Scan again."
-                );
-                Some(reason.to_owned())
+                Some(unexpected_path(&self.expected))
             } else {
-                check_confirmed(&self.expected, &self.confirmed).err()
+                open_confirmed(&self.expected, &self.confirmed, self.file_id).err()
             }
         });
         if let Some(reason) = failure {
@@ -470,25 +539,63 @@ impl Drop for Apartment {
     }
 }
 
-fn check_confirmed(path: &Path, confirmed: &fs::Metadata) -> Result<(), String> {
+fn item_changed() -> String {
+    tr!(
+        "Объект изменился. Повторите анализ.",
+        "The item changed. Scan again."
+    )
+    .into()
+}
+
+fn open_item(path: &Path, sharing: u32) -> Result<fs::File, String> {
+    fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(sharing)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|error| match error.raw_os_error().map(|n| n as u32) {
+            Some(code) if code == ERROR_SHARING_VIOLATION.0 => {
+                shell_reason(COPYENGINE_E_SHARING_VIOLATION_SRC)
+            }
+            Some(code) if code == ERROR_FILENAME_EXCED_RANGE.0 => long_path_error().into(),
+            _ => error.to_string(),
+        })
+}
+
+fn open_confirmed(
+    path: &Path,
+    confirmed: &fs::Metadata,
+    expected: Identity,
+) -> Result<fs::File, String> {
     validate(path)?;
-    let current = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    // Permit the Shell to rename the source. Keep a handle alive through
+    // PerformOperations so its file ID cannot be reused by a replacement.
+    let file = open_item(path, FILE_SHARE_READ | FILE_SHARE_DELETE)?;
+    let current = file.metadata().map_err(|error| error.to_string())?;
     if current.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_SYSTEM.0) != 0
         || !crate::service::same_file(&current, confirmed)
     {
-        return Err(tr!(
-            "Объект изменился. Повторите анализ.",
-            "The item changed. Scan again."
-        )
-        .into());
+        return Err(item_changed());
     }
-    Ok(())
+    let id = crate::scan::windows::identity(&file).map_err(|e| e.to_string())?;
+    if id != expected {
+        return Err(item_changed());
+    }
+    Ok(file)
 }
 
 // PreDeleteItem vetoes cancel the whole pending Shell queue. Isolating
 // each item avoids replaying any potentially completed operation.
-fn recycle_one(path: &Path, confirmed: &fs::Metadata, hwnd: isize) -> Result<(), String> {
-    check_confirmed(path, confirmed)?;
+fn recycle_one(
+    path: &Path,
+    confirmed: &fs::Metadata,
+    identity: Identity,
+    hwnd: isize,
+) -> Result<(), String> {
+    let _source = open_confirmed(path, confirmed, identity)?;
+    // Keep the source directory in place while the Shell resolves names.
+    let parent = path.parent().ok_or_else(item_changed)?;
+    let _parent = open_item(parent, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
     let shell_error = |e: windows::core::Error| shell_reason(e.code());
     let outcome = Arc::new(Outcome::default());
     unsafe {
@@ -507,11 +614,24 @@ fn recycle_one(path: &Path, confirmed: &fs::Metadata, hwnd: isize) -> Result<(),
         )
         .map_err(shell_error)?;
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)
-            .map_err(shell_error)?;
+            .map_err(|e| {
+                if path.as_os_str().encode_wide().count() >= MAX_PATH as usize
+                    && (e.code() == E_INVALIDARG
+                        || e.code() == HRESULT::from_win32(ERROR_INVALID_NAME.0))
+                {
+                    long_path_error().to_owned()
+                } else {
+                    shell_error(e)
+                }
+            })?;
+        if !shell_path_matches(&item, path) {
+            return Err(unexpected_path(path));
+        }
         let guard: IFileOperationProgressSink = RecycleOnly {
             language: crate::i18n::Language::current(),
             expected: path.to_owned(),
             confirmed: confirmed.clone(),
+            file_id: identity,
             outcome: outcome.clone(),
         }
         .into();
@@ -525,12 +645,16 @@ fn recycle_one(path: &Path, confirmed: &fs::Metadata, hwnd: isize) -> Result<(),
 fn recycle_each(
     paths: &[(PathBuf, fs::Metadata)],
     done: &AtomicU64,
-    mut operation: impl FnMut(&Path, &fs::Metadata) -> Result<(), String>,
+    expected_ids: &[Identity],
+    mut operation: impl FnMut(&Path, &fs::Metadata, Identity) -> Result<(), String>,
 ) -> Result<(), String> {
+    if paths.len() != expected_ids.len() {
+        return Err(item_changed());
+    }
     let mut skipped = 0;
     let mut first_error = String::new();
-    for (path, confirmed) in paths {
-        if let Err(reason) = operation(path, confirmed) {
+    for ((path, confirmed), &id) in paths.iter().zip(expected_ids) {
+        if let Err(reason) = operation(path, confirmed, id) {
             if skipped == 0 {
                 let name = path
                     .file_name()
@@ -559,6 +683,7 @@ pub fn recycle(
     paths: &[(PathBuf, fs::Metadata)],
     hwnd: isize,
     done: &AtomicU64,
+    expected_ids: &[Identity],
 ) -> Result<(), String> {
     if paths.is_empty() {
         return Err(tr!("Выберите хотя бы один объект.", "Select at least one item.").into());
@@ -572,14 +697,129 @@ pub fn recycle(
             )
         })?;
     let _apartment = Apartment;
-    recycle_each(paths, done, |path, confirmed| {
-        recycle_one(path, confirmed, hwnd)
+    recycle_each(paths, done, expected_ids, |path, confirmed, id| {
+        recycle_one(path, confirmed, id, hwnd)
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let root = crate::test_temp_dir().join(format!(
+                "space-cleaner-bin-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn long_unicode_names_keep_their_full_identity_with_short_shell_aliases() {
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let fixture = Fixture::new();
+        let file = fixture.0.join(format!("{}.tmp", "🔍".repeat(125)));
+        fs::write(&file, b"example").unwrap();
+        let full = fs::canonicalize(&file).unwrap();
+        let alias = HSTRING::from(full.as_os_str());
+        let mut buf = vec![0u16; alias.len() + 1];
+        // GetShortPathName can return the unchanged long name if 8.3 file
+        // creation is disabled. Neither form should be rejected as a mismatch.
+        let n = unsafe { GetShortPathNameW(alias.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) }
+            as usize;
+        assert!(n > 0 && n < buf.len());
+        let name = String::from_utf16(&buf[..n]).unwrap();
+        assert!(matches_path(&name, &file));
+        assert!(!matches_path(&name, &file.with_extension("other")));
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let _apartment = Apartment;
+            if name.encode_utf16().count() < MAX_PATH as usize {
+                let item: IShellItem =
+                    SHCreateItemFromParsingName(&HSTRING::from(file.as_os_str()), None).unwrap();
+                let source = fs::File::open(&file).unwrap();
+                let sink: IFileOperationProgressSink = RecycleOnly {
+                    language: crate::i18n::Language::current(),
+                    expected: file.clone(),
+                    confirmed: source.metadata().unwrap(),
+                    file_id: crate::scan::windows::identity(&source).unwrap(),
+                    outcome: Arc::default(),
+                }
+                .into();
+                // Invoke only the preflight callback. No move is scheduled.
+                sink.PreDeleteItem(TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32, &item)
+                    .unwrap();
+            }
+        }
+        fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn rejects_replacement_after_shell_item_creation_even_with_matching_timestamps() {
+        use std::os::windows::fs::FileTimesExt;
+        let fixture = Fixture::new();
+        let file = fixture.0.join("file.tmp");
+        let backup = fixture.0.join("saved.tmp");
+        fs::write(&file, b"original").unwrap();
+        let confirmed = fs::symlink_metadata(&file).unwrap();
+        let identity = crate::scan::windows::identity(&fs::File::open(&file).unwrap()).unwrap();
+        let parent = open_item(&fixture.0, FILE_SHARE_READ | FILE_SHARE_WRITE).unwrap();
+        let held = open_confirmed(&file, &confirmed, identity).unwrap();
+        assert!(fs::rename(&fixture.0, fixture.0.with_extension("moved")).is_err());
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let _apartment = Apartment;
+            let item: IShellItem =
+                SHCreateItemFromParsingName(&HSTRING::from(file.as_os_str()), None).unwrap();
+            let outcome = Arc::new(Outcome::default());
+            let sink: IFileOperationProgressSink = RecycleOnly {
+                language: crate::i18n::Language::current(),
+                expected: file.clone(),
+                confirmed: confirmed.clone(),
+                file_id: identity,
+                outcome: outcome.clone(),
+            }
+            .into();
+            fs::rename(&file, &backup).unwrap();
+            fs::write(&file, b"replaced").unwrap();
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_times(
+                    fs::FileTimes::new()
+                        .set_created(confirmed.created().unwrap())
+                        .set_modified(confirmed.modified().unwrap()),
+                )
+                .unwrap();
+            assert!(crate::service::same_file(
+                &fs::metadata(&file).unwrap(),
+                &confirmed
+            ));
+            let error = sink
+                .PreDeleteItem(TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32, &item)
+                .unwrap_err();
+            assert_eq!(error.code(), E_ABORT);
+            assert_eq!(outcome.failure.get(), Some(&item_changed()));
+        }
+        drop(held);
+        drop(parent);
+        assert_eq!(fs::read(&file).unwrap(), b"replaced");
+        fs::remove_file(&file).unwrap();
+        fs::remove_file(&backup).unwrap();
+    }
 
     #[test]
     fn rejects_roots_and_ambiguous_names() {
@@ -630,6 +870,7 @@ mod tests {
         let sink: IFileOperationProgressSink = RecycleOnly {
             language: crate::i18n::Language::current(),
             expected: PathBuf::from(r"D:\file.iso"),
+            file_id: (0, [0; 16]),
             confirmed: fs::symlink_metadata(env::current_exe().unwrap()).unwrap(),
             outcome: outcome.clone(),
         }
@@ -646,6 +887,7 @@ mod tests {
         let sink: IFileOperationProgressSink = RecycleOnly {
             language: crate::i18n::Language::current(),
             expected: PathBuf::from(r"D:\file.iso"),
+            file_id: (0, [0; 16]),
             confirmed: fs::symlink_metadata(env::current_exe().unwrap()).unwrap(),
             outcome: outcome.clone(),
         }
@@ -676,6 +918,7 @@ mod tests {
         let sink: IFileOperationProgressSink = RecycleOnly {
             language: crate::i18n::Language::current(),
             expected: PathBuf::from(r"D:\file.iso"),
+            file_id: (0, [0; 16]),
             confirmed: fs::symlink_metadata(env::current_exe().unwrap()).unwrap(),
             outcome: outcome.clone(),
         }
@@ -698,8 +941,11 @@ mod tests {
         let confirmed = paths.clone().map(|path| (path, stamp.clone()));
         let progress = AtomicU64::new(7);
         let mut attempted = Vec::new();
-        let report = recycle_each(&confirmed, &progress, |path, original| {
+        let ids = [(1, [1; 16]), (1, [2; 16]), (1, [3; 16]), (1, [4; 16])];
+        assert!(recycle_each(&confirmed, &progress, &ids[..3], |_, _, _| unreachable!()).is_err());
+        let report = recycle_each(&confirmed, &progress, &ids, |path, original, id| {
             assert!(std::ptr::eq(original, &confirmed[attempted.len()].1));
+            assert_eq!(id, ids[attempted.len()]);
             attempted.push(path.to_owned());
             if path == paths[0] || path == paths[2] {
                 Err("Пропуск".into())
@@ -727,6 +973,7 @@ mod tests {
             let sink: IFileOperationProgressSink = RecycleOnly {
                 language: crate::i18n::Language::current(),
                 confirmed: fs::symlink_metadata(&exe).unwrap(),
+                file_id: (0, [0; 16]),
                 expected: exe,
                 outcome: outcome.clone(),
             }

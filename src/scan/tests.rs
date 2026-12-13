@@ -36,6 +36,97 @@ fn localized_progress_keeps_equal_user_folder_names_verbatim() {
 }
 
 #[test]
+fn narrow_timestamp_changes_in_the_same_second_are_not_ignored() {
+    let dir = TestDir::new();
+    let path = dir.0.join("file");
+    fs::write(&path, b"old").unwrap();
+    let set_time = |millis| {
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(
+                UNIX_EPOCH + Duration::from_secs(1_730_000_000) + Duration::from_millis(millis),
+            )
+            .unwrap();
+    };
+    set_time(100);
+    let before = fs::metadata(&path).unwrap();
+    let index = scan(&dir.0, &Progress::default()).unwrap();
+    assert!(index.matches_file(1, &before));
+    fs::write(&path, b"new").unwrap();
+    set_time(600);
+    let after = fs::metadata(&path).unwrap();
+    if before.modified().unwrap() != after.modified().unwrap() {
+        assert_eq!(modified_seconds(&before), modified_seconds(&after));
+        assert!(!index.matches_file(1, &after));
+    }
+}
+
+#[test]
+fn a_deep_root_can_be_refreshed_and_keep_its_unicode_paths() {
+    let dir = TestDir::new();
+    let deep = dir
+        .0
+        .join("parent".repeat(24))
+        .join("📷".repeat(25))
+        .join("z".repeat(90));
+    fs::create_dir_all(&deep).unwrap();
+    let file = deep.join("before");
+    fs::write(&file, b"item").unwrap();
+    let mut index = scan(&dir.0, &Progress::default()).unwrap();
+    let id = index.find_directory(&deep).unwrap();
+    let next = deep.join("after");
+    fs::rename(file, &next).unwrap();
+    let fresh = scan(&deep, &Progress::default()).unwrap();
+    index.replace_subtree(id, fresh).unwrap();
+    assert_eq!(index.list(id, 0, 10)["items"][0]["path"], json!(next));
+}
+
+#[cfg(windows)]
+#[test]
+fn legacy_listing_without_file_ids_is_read_only() {
+    let dir = TestDir::new();
+    let path = dir.0.join("read-only.dat");
+    fs::write(&path, b"data").unwrap();
+    let mut batch = Batch::default();
+    batch
+        .read(
+            dir.0.to_str().unwrap(),
+            &Policy::new(0),
+            &Progress::default(),
+            (0, [0; 16]),
+        )
+        .unwrap();
+    assert_eq!(batch.entries.len(), 1);
+    assert_eq!(batch.entries[0].size, 4);
+    let mut index = scan(&dir.0, &Progress::default()).unwrap();
+    index.entries[1].file_id = batch.entries[0].file_id;
+    assert_eq!(index.list(0, 0, 10)["items"][0]["blocked"], true);
+    assert!(!index.matches_file(1, &fs::metadata(path).unwrap()));
+}
+
+#[cfg(windows)]
+#[test]
+fn long_directory_records_span_batches_without_losing_names_or_ids() {
+    let dir = TestDir::new();
+    for i in 0..235 {
+        fs::write(
+            dir.0.join(format!("{i:03}-{}.dat", "📷".repeat(118))),
+            [0; 2],
+        )
+        .unwrap();
+    }
+    let index = scan(&dir.0, &Progress::default()).unwrap();
+    let paths = index.descendants(0);
+    assert_eq!(paths.len(), 235);
+    assert_eq!(index.stats()["bytes"], 470);
+    for (path, id) in paths {
+        assert_eq!(index.identity(id), windows::path_identity(&path).unwrap());
+    }
+}
+
+#[test]
 fn nested_sizes_breadcrumbs_search_and_validation() {
     let dir = TestDir::new();
     let nested = dir.0.join("Фото").join("Море");
@@ -381,7 +472,12 @@ fn unix_permissions_and_device_checks() {
     let other_device = fs::metadata(&dir.0).unwrap().dev() ^ 1;
     let policy = Policy::new(0, other_device);
     assert!(Batch::default()
-        .read(dir.0.to_str().unwrap(), &policy, &Progress::default())
+        .read(
+            dir.0.to_str().unwrap(),
+            &policy,
+            &Progress::default(),
+            fs::metadata(&dir.0).unwrap().ino()
+        )
         .is_err());
     assert!(scan(Path::new("/dev"), &Progress::default()).is_err());
 }

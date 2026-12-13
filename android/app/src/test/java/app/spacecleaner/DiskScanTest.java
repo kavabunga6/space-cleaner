@@ -172,6 +172,32 @@ public class DiskScanTest {
     }
 
     @Test
+    public void replacementDirectoryIsNotScannedUnderTheOldIdentity() throws IOException {
+        Path root = volume();
+        Path folder = Files.createDirectory(root.resolve("folder"));
+        // The Windows JDK lacks file keys. Android and Linux supply both device and inode.
+        Assume.assumeNotNull(DiskScan.inspect(root, folder).fileKey());
+        AtomicInteger polls = new AtomicInteger();
+        Map<String, DiskScan.Totals> all =
+                DiskScan.scan(
+                        root,
+                        root,
+                        () -> {
+                            if (polls.incrementAndGet() != 2) return;
+                            try {
+                                Files.move(folder, root.resolve("moved"));
+                                Files.createDirectory(folder);
+                                Files.write(folder.resolve("unseen"), new byte[42]);
+                            } catch (IOException e) {
+                                throw new java.io.UncheckedIOException(e);
+                            }
+                        },
+                        n -> {});
+        totals(all, root, 0, 0, 0, 1);
+        assertEquals(1, all.size());
+    }
+
+    @Test
     public void cancellationInterruptsWideDirectoriesWithoutRetry() throws IOException {
         Path root = volume();
         for (int i = 0; i < 140; i++) Files.createFile(root.resolve("file-" + i));
@@ -198,7 +224,15 @@ public class DiskScanTest {
     public void countsLogicalSizesLargerThanFourGiB() throws IOException {
         Path root = volume();
         // Only use a sparse test file on filesystems known to support holes.
-        String fs = Files.getFileStore(root).type();
+        String fs;
+        try {
+            fs = Files.getFileStore(root).type();
+        } catch (SecurityException unavailable) {
+            // Android blocks getFileStore. Do not risk allocating 4 GiB without a sparse-file
+            // check.
+            Assume.assumeNoException(unavailable);
+            return;
+        }
         Assume.assumeTrue(fs.matches("(?i)ntfs|apfs|ext[234]|xfs|btrfs|tmpfs|overlay"));
         Path folder = Files.createDirectory(root.resolve("archive"));
         long offset = 1L << 32;

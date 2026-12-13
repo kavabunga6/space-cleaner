@@ -69,8 +69,14 @@ let seq=0;
 function call(cmd,args={}) {
   return new Promise((resolve,reject)=>{
     const id=++seq;
+    const body=JSON.stringify({seq:id,cmd,args:{...args,lang:language}});
+    // Match the native UTF-8 limit. Reject locally instead of leaving a job pending.
+    if(body.length>65536 && new TextEncoder().encode(body).length>262144) {
+      reject(new Error(tr('requestTooLong')));return;
+    }
     pending.set(id,{resolve,reject});
-    window.ipc.postMessage(JSON.stringify({seq:id,cmd,args:{...args,lang:language}}));
+    try {window.ipc.postMessage(body)}
+    catch(error){pending.delete(id);reject(error)}
   });
 }
 window.receive=(seq,value,error)=>{
@@ -172,7 +178,7 @@ function updateProgress() {
     `<p>${tr('startHint')}</p>${root?btn('scan','scan',tr('start'),'primary'):btn('pick','folder',tr('choose'),'primary')}`;
 }
 async function scan(path) {
-  if(!path)return;
+  if(!path||busy)return;
   if(scanning){
     queuedPath=path;
     await call('cancel');
@@ -480,9 +486,10 @@ async function changeLanguage(selector) {
   const next=await call('drives');
   if(settings.language===choice){drives=next;renderSide();if($('#progress'))renderStart()}
 }
-let reviewItems=[],reviewPermanent=false;
-function review(list=[...selected.values()],permanent=false){
+let reviewItems=[],reviewPermanent=false,reviewGeneration=0;
+function review(list=[...selected.values()],permanent=false,snapshot=generation){
   if(!list.length){$('dialog').close();return}
+  reviewGeneration=snapshot;
   reviewItems=list;
   reviewPermanent=permanent;
   const folders=list.some(r=>r.dir), count=list.length;
@@ -504,7 +511,13 @@ function review(list=[...selected.values()],permanent=false){
   else note=tr('emptyTrash')+(limit?' '+tr('limit',bytes(limit)):'');
   if(folders&&!permanent)note+=' '+tr('moveEntire');
   const modes=`<div class="remove-modes"><button data-act="binMode" aria-pressed="${!permanent}">${icon('trash')}${tr('trash')}</button><button data-act="directMode" aria-pressed="${permanent}">${icon('alert')}${tr('forever')}</button></div>`;
-  const rows=list.map(r=>`<div data-id="${r.id}"><span>${esc(r.path)}</span><b class="${!permanent&&limit!=null&&r.size>limit?'red':''}">${bytes(r.size)}</b>${ib('unselect','x',tr('unselect'))}</div>`).join('');
+  const rows=list.map(r=>{
+    // Keep the extension visible even when the path spans multiple screens.
+    // The full unmodified path below remains selectable.
+    const chars=Array.from(r.name);
+    const label=chars.length>48?chars.slice(0,22).join('')+'…'+chars.slice(-24).join(''):r.name;
+    return `<div data-id="${r.id}"><strong>${esc(label)}</strong><b class="${!permanent&&limit!=null&&r.size>limit?'red':''}">${bytes(r.size)}</b>${ib('unselect','x',tr('unselect'))}<span>${esc(r.path)}</span></div>`;
+  }).join('');
   const blocked=permanent?incomplete:unsupported;
   modal(`${tr('cleanup')} · ${bytes(total)}`,modes+`<p class="notice ${permanent||blocked?'warn':''}">${esc(note)}</p><small>${tr('itemsSelected')} · ${count}</small><div class="review">${rows}</div>`,
     btn('close','x',tr('cancel'))+btn('commit',permanent?'alert':'trash',label,permanent?'danger':'primary',blocked?'disabled':''));
@@ -518,29 +531,39 @@ async function applyUpdate(data){
   generation=data.generation; stats=data.stats; current=data.current;
   updatedAt=new Date();
   selected.clear(); expanded.clear(); entries.clear();results=null;
-  folder=await call('list',{generation,parent:current,chart:true});
+  try {
+    folder=await call('list',{generation,parent:current,chart:true});
+  } catch(error) {
+    // Never leave old rows actionable with the new generation.
+    stats=null;resetBrowse();await render();throw error;
+  }
   // IDs change when the index is compacted. Restore visible expansions by path.
   const queue=[folder];
-  while(queue.length&&reopened.size){
-    const listing=queue.shift();
-    for(const row of listing.items){
-      if(row.dir&&reopened.delete(row.path)){
-        const children=await call('list',{generation,parent:row.id});
-        expanded.set(row.id,children);queue.push(children);
+  try {
+    while(queue.length&&reopened.size){
+      const listing=queue.shift();
+      for(const row of listing.items){
+        if(row.dir&&reopened.delete(row.path)){
+          const children=await call('list',{generation,parent:row.id});
+          expanded.set(row.id,children);queue.push(children);
+        }
       }
     }
+    drives=await call('drives');
+  } finally {
+    await render();
+    if($('#list'))$('#list').scrollTop=scroll;
   }
-  drives=await call('drives');
-  await render();
-  if($('#list'))$('#list').scrollTop=scroll;
 }
 function job(status,cancellable=false){
+  $('#page').inert=true;
   const box=$('#job');
   box.hidden=false;
   box.innerHTML=`<span class="spinner"></span><span role="status">${esc(status)}</span>${cancellable?ib('stopRefresh','stop',tr('stopRefresh')):''}`;
 }
 function finishJob(timer){
   clearInterval(timer);$('#job').hidden=true;busy=false;
+  $('#page').inert=false;
   document.body.classList.remove('working');
 }
 async function refreshFolder(id=current){
@@ -550,14 +573,14 @@ async function refreshFolder(id=current){
   document.body.classList.add('working');
   const label=id===current?folder.ancestors.at(-1).name:entries.get(id)?.name;
   job(tr('refreshing',label),true);
+  const progress=$('#job [role=status]');
   let polling=false;
   const timer=setInterval(async()=>{
     if(polling)return;
     polling=true;
     const p=await call('progress');
     polling=false;
-    const progress=$('#job [role=status]');
-    if(p&&progress&&busy)progress.textContent=`${tr('refreshing',label)} · ${quantity(p.files,'files')}`;
+    if(p&&progress.isConnected&&busy)progress.textContent=`${tr('refreshing',label)} · ${quantity(p.files,'files')}`;
   },240);
   try{
     const data=await call('refresh',{generation,id,current});
@@ -566,23 +589,24 @@ async function refreshFolder(id=current){
     notify(tr('refreshed',num(data.ms)));
   }finally{finishJob(timer)}
 }
-async function removeItems(ids,permanent=false){
+async function removeItems(ids,permanent,snapshot){
   if(busy)return;
+  if(scanning||snapshot!==generation){notify(tr('staleSelection'),true);return}
   busy=true;document.body.classList.add('working');
   const action=permanent?tr('deleting'):tr('trashing');
   job(`${action} · 0 ${tr('of')} ${ids.length}`);
+  const progress=$('#job [role=status]');
   let polling=false;
   const timer=setInterval(async()=>{
     if(polling)return;
     polling=true;
     const n=await call('cleanupProgress');
     polling=false;
-    const progress=$('#job [role=status]');
-    if(progress&&busy)progress.textContent=n===ids.length?tr('updatingSizes'):`${action} · ${n} ${tr('of')} ${ids.length}`;
+    if(progress.isConnected&&busy)progress.textContent=n===ids.length?tr('updatingSizes'):`${action} · ${n} ${tr('of')} ${ids.length}`;
   },200);
   try{
     const cmd=permanent?'deleteFiles':'trash';
-    const data=await call(cmd,{generation,ids,current,confirmed:cmd});
+    const data=await call(cmd,{generation:snapshot,ids,current,confirmed:cmd});
     if(!data)return;
     await applyUpdate(data);
     if(data.error||data.remaining){
@@ -640,11 +664,11 @@ async function action(el) {
     case 'review':review();break;
     case 'unselect':
       selected.delete(id);drawRows();
-      review(reviewItems.filter(row=>row.id!==id),reviewPermanent);break;
+      review(reviewItems.filter(row=>row.id!==id),reviewPermanent,reviewGeneration);break;
     case 'resetSelection':selected.clear();drawRows();break;
-    case 'binMode':case 'directMode':review(reviewItems,act==='directMode');break;
+    case 'binMode':case 'directMode':review(reviewItems,act==='directMode',reviewGeneration);break;
     case 'commit':
-      $('dialog').close();await removeItems(reviewItems.map(r=>r.id),reviewPermanent);break;
+      $('dialog').close();await removeItems(reviewItems.map(r=>r.id),reviewPermanent,reviewGeneration);break;
     case 'trash':case 'permanentOne':review([row],act==='permanentOne');break;
     case 'category':category=key;query='';render();break;
     case 'reload':render();break;

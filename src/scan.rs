@@ -6,6 +6,8 @@ mod classify;
 mod refresh;
 #[cfg(unix)]
 mod unix;
+#[cfg(windows)]
+pub(crate) mod windows;
 
 use classify::{Policy, Summary, CACHE, CLEAN, LARGE, OLD, TEMP};
 use memchr::memmem::Finder;
@@ -16,7 +18,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::windows::fs::MetadataExt;
 use std::{
     collections::{HashMap, VecDeque},
-    fs, io,
+    fs,
     path::{self, Path, PathBuf, MAIN_SEPARATOR},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
@@ -26,14 +28,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 #[cfg(windows)]
-use windows_sys::Win32::{
-    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE},
-    Storage::FileSystem::{
-        FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FIND_FIRST_EX_LARGE_FETCH,
-        WIN32_FIND_DATAW,
-    },
-};
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 #[derive(Default)]
 pub struct Progress {
@@ -81,17 +76,22 @@ impl Progress {
     }
 }
 
-// 32 bytes per entry plus the name. The high bit distinguishes a directory
+// 48 bytes per entry on Windows, 40 on Unix, plus the name. The high bit distinguishes a directory
 // table index from a file's analysis flags. Siblings occupy a contiguous range.
 const FOLDER: u32 = 1 << 31;
 
 #[derive(Clone, Copy, Default)]
 struct Entry {
     size: u64,
-    signature: u64,
+    #[cfg(windows)]
+    file_id: [u8; 16],
+    #[cfg(unix)]
+    file_id: u64,
+    signature: u32,
     name_start: u32,
     parent: u32,
     modified: u32,
+    subsecond: u32,
     kind: u32,
 }
 
@@ -112,7 +112,6 @@ pub struct Index {
     names: String,
     dirs: Vec<Directory>,
     summary: Summary,
-    #[cfg(unix)]
     device: u64,
 }
 
@@ -202,16 +201,24 @@ impl Index {
         result
     }
 
+    #[cfg(windows)]
+    pub fn identity(&self, id: u32) -> windows::Identity {
+        (self.device, self.entries[id as usize].file_id)
+    }
+
     pub fn matches_file(&self, id: u32, metadata: &fs::Metadata) -> bool {
         let Some(entry) = self.entries.get(id as usize) else {
             return false;
         };
         #[cfg(windows)]
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        if entry.file_id == [0; 16]
+            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
             return false;
         }
         #[cfg(unix)]
-        if metadata.dev() != self.device || metadata.is_symlink() {
+        if metadata.dev() != self.device || metadata.ino() != entry.file_id || metadata.is_symlink()
+        {
             return false;
         }
         if entry.kind >= FOLDER {
@@ -220,6 +227,7 @@ impl Index {
         metadata.is_file()
             && entry.size == metadata.len()
             && modified_seconds(metadata) == entry.modified
+            && modified_subsecond(metadata) == entry.subsecond
     }
 
     pub fn branches(&self, parent: u32, limit: usize) -> Vec<(u32, String, u64, bool)> {
@@ -360,6 +368,10 @@ impl Index {
                     "id": id, "name": self.name(id), "size": e.size, "dir": dir, "files": files,
                     "modified": e.modified, "path": self.full_path(id),
                 });
+                #[cfg(windows)]
+                if e.file_id == [0; 16] {
+                    item["blocked"] = Value::Bool(true);
+                }
                 let reason = match mode {
                     LARGE => "large",
                     OLD => "old",
@@ -401,14 +413,14 @@ impl Index {
 
 // A cheap negative filter for name searches. Collisions only cause an extra
 // substring comparison, never a false result.
-fn signature(name: &str) -> u64 {
+fn signature(name: &str) -> u32 {
     if name.is_ascii() {
         name.bytes()
-            .fold(0, |bits, c| bits | (1 << (c.to_ascii_lowercase() & 63)))
+            .fold(0, |bits, c| bits | (1 << (c.to_ascii_lowercase() & 31)))
     } else {
         name.to_lowercase()
             .bytes()
-            .fold(0, |bits, c| bits | (1 << (c & 63)))
+            .fold(0, |bits, c| bits | (1 << (c & 31)))
     }
 }
 
@@ -486,11 +498,13 @@ pub fn scan(root: &Path, progress: &Progress) -> Result<Index, String> {
     let mut state = State::default();
     state.index.names = names.to_owned();
     #[cfg(unix)]
-    {
-        state.index.device = meta.dev();
-    }
+    let (device, file_id) = (meta.dev(), meta.ino());
+    #[cfg(windows)]
+    let (device, file_id) = windows::root_identity(&root).map_err(|e| e.to_string())?;
+    state.index.device = device;
     state.index.entries.push(Entry {
         kind: FOLDER,
+        file_id,
         modified: modified_seconds(&meta),
         ..Entry::default()
     });
@@ -561,11 +575,15 @@ fn worker(
             continue;
         };
         let path = state.index.full_path(id);
+        #[cfg(windows)]
+        let expected = (state.index.device, state.index.entries[id as usize].file_id);
+        #[cfg(unix)]
+        let expected = state.index.entries[id as usize].file_id;
         state.active += 1;
         drop(state);
         // All filesystem I/O, name decoding and analysis are outside the lock.
         batch.prepare();
-        let result = batch.read(&path, policy, progress);
+        let result = batch.read(&path, policy, progress, expected);
         if result.is_err() {
             batch.summary.skipped += 1;
         }
@@ -599,26 +617,13 @@ fn worker(
     }
 }
 
-#[cfg(windows)]
-struct FindHandle(HANDLE);
-
-#[cfg(windows)]
-impl Drop for FindHandle {
-    fn drop(&mut self) {
-        // SAFETY: this wrapper is created once for each successful FindFirst.
-        unsafe {
-            FindClose(self.0);
-        }
-    }
-}
-
 #[derive(Default)]
 struct Batch {
     entries: Vec<Entry>,
     names: String,
     summary: Summary,
     #[cfg(windows)]
-    pattern: Vec<u16>,
+    buffer: Vec<u64>,
 }
 
 impl Batch {
@@ -629,94 +634,15 @@ impl Batch {
             self.names = String::new();
         }
     }
+}
+#[cfg(windows)]
+fn modified_subsecond(metadata: &fs::Metadata) -> u32 {
+    (metadata.last_write_time() % 10_000_000) as u32
+}
 
-    #[cfg(windows)]
-    fn read(&mut self, path: &str, policy: &Policy, progress: &Progress) -> io::Result<()> {
-        self.pattern.clear();
-        let (prefix, path_part) = if path.starts_with(r"\\?\") {
-            ("", path)
-        } else if let Some(unc) = path.strip_prefix(r"\\") {
-            (r"\\?\UNC\", unc)
-        } else {
-            (r"\\?\", path)
-        };
-        self.pattern
-            .extend(prefix.encode_utf16().chain(path_part.encode_utf16()));
-        if !path.ends_with('\\') {
-            self.pattern.push(b'\\' as u16);
-        }
-        self.pattern.extend([b'*' as u16, 0]);
-        let mut data = WIN32_FIND_DATAW::default();
-        // SAFETY: pattern is NUL-terminated, and the output buffer is a live
-        // WIN32_FIND_DATAW as required for FindExInfoBasic.
-        let handle = unsafe {
-            FindFirstFileExW(
-                self.pattern.as_ptr(),
-                FindExInfoBasic,
-                (&mut data as *mut WIN32_FIND_DATAW).cast(),
-                FindExSearchNameMatch,
-                std::ptr::null(),
-                FIND_FIRST_EX_LARGE_FETCH,
-            )
-        };
-        if handle == INVALID_HANDLE_VALUE {
-            let error = io::Error::last_os_error();
-            return if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) {
-                Ok(())
-            } else {
-                Err(error)
-            };
-        }
-        let handle = FindHandle(handle);
-        let folder = policy.folder(path);
-        while !progress.cancel.load(Relaxed) {
-            let attrs = data.dwFileAttributes;
-            let name =
-                &data.cFileName[..data.cFileName.iter().position(|&c| c == 0).unwrap_or(260)];
-            if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                self.summary.skipped += 1;
-            } else if name != [46] && name != [46, 46] {
-                let start = self.names.len();
-                // Skip unrepresentable or ambiguous Windows paths. Lossy
-                // replacement could otherwise address a different real file.
-                if !append_name(&mut self.names, name) {
-                    self.names.truncate(start);
-                    self.summary.skipped += 1;
-                } else {
-                    let name = &self.names[start..];
-                    let time = data.ftLastWriteTime;
-                    let ticks = (time.dwHighDateTime as u64) << 32 | time.dwLowDateTime as u64;
-                    let modified = seconds(ticks);
-                    let mut e = Entry {
-                        name_start: start as u32,
-                        signature: signature(name),
-                        modified,
-                        ..Entry::default()
-                    };
-                    if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
-                        e.kind = FOLDER;
-                        self.summary.dirs += 1;
-                    } else {
-                        e.size = (data.nFileSizeHigh as u64) << 32 | data.nFileSizeLow as u64;
-                        e.kind = self.summary.record(name, &e, attrs, folder, policy);
-                    }
-                    self.entries.push(e);
-                    if self.entries.len().is_multiple_of(4096) {
-                        self.summary.report(progress);
-                    }
-                }
-            }
-            // SAFETY: handle and output buffer are live for this enumeration.
-            if unsafe { FindNextFileW(handle.0, &mut data) } == 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
-                    return Err(error);
-                }
-                break;
-            }
-        }
-        Ok(())
-    }
+#[cfg(unix)]
+fn modified_subsecond(metadata: &fs::Metadata) -> u32 {
+    metadata.mtime_nsec() as u32
 }
 
 #[cfg(windows)]

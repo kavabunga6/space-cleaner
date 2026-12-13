@@ -43,6 +43,7 @@ public final class MainActivity extends LocalizedActivity {
     private final ExecutorService worker = Executors.newFixedThreadPool(2);
     private final Handler main = new Handler(Looper.getMainLooper());
     private CancellationSignal scan, hashes, validation;
+    private boolean awaitingRemoval;
     private Future<?> filtering;
     private int generation, screen = HOME, filter, sort, previous = HOME, lastAccess = -1;
     private boolean started, permissionDenied, resumed;
@@ -92,6 +93,7 @@ public final class MainActivity extends LocalizedActivity {
         nav = ui.put(root, ui.row());
         setContentView(root);
         if (state != null) {
+            awaitingRemoval = state.getBoolean("awaitingRemoval");
             screen = state.getInt("screen", HOME);
             if (screen == DUPLICATES) screen = HOME;
             filter = state.getInt("filter", 0);
@@ -113,6 +115,7 @@ public final class MainActivity extends LocalizedActivity {
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        state.putBoolean("awaitingRemoval", awaitingRemoval);
         state.putInt("screen", screen);
         state.putInt("filter", filter);
         state.putInt("sort", sort);
@@ -139,7 +142,7 @@ public final class MainActivity extends LocalizedActivity {
         }
         if (screen == APPS) {
             if (started && apps != null) apps.reload();
-        } else if (hashes == null && validation == null) refresh(false);
+        } else if (hashes == null && !removing()) refresh(false);
         started = true;
     }
 
@@ -157,6 +160,7 @@ public final class MainActivity extends LocalizedActivity {
     }
 
     private void back() {
+        if (awaitingRemoval) return;
         if (apps != null && apps.back()) return;
         if (validation != null) {
             validation.cancel();
@@ -308,7 +312,7 @@ public final class MainActivity extends LocalizedActivity {
             if (apps != null) apps.reload();
             return;
         }
-        if (hashes != null || validation != null) return;
+        if (hashes != null || removing()) return;
         if (scan != null) scan.cancel();
         int a = access();
         boolean invalidate = a != lastAccess || partial();
@@ -386,7 +390,7 @@ public final class MainActivity extends LocalizedActivity {
     }
 
     private void navigate(int target, int category, MediaStats.Album album) {
-        if (validation != null || (apps != null && apps.pending())) return;
+        if (removing() || (apps != null && apps.pending())) return;
         if (target == DUPLICATES && scan != null) {
             scan.cancel();
             scan = null;
@@ -647,7 +651,8 @@ public final class MainActivity extends LocalizedActivity {
                                 SOFT,
                                 MINT,
                                 () -> {
-                                    if (validation != null) return;
+                                    if (removing() || screen != DUPLICATES || copies == null)
+                                        return;
                                     chosen.clear();
                                     for (List<MediaItem> group : copies.groups)
                                         for (int i = 1; i < group.size(); i++) {
@@ -875,8 +880,12 @@ public final class MainActivity extends LocalizedActivity {
                 });
     }
 
+    private boolean removing() {
+        return validation != null || awaitingRemoval;
+    }
+
     void toggle(MediaItem item) {
-        if (validation != null) return;
+        if (removing()) return;
         if (chosen.containsKey(item.uri)) chosen.remove(item.uri);
         else if (chosen.size() < 500) chosen.put(item.uri, item);
         else report(getString(R.string.media_selection_limit));
@@ -898,7 +907,7 @@ public final class MainActivity extends LocalizedActivity {
                         R.drawable.ic_close,
                         getString(R.string.media_clear_selection),
                         () -> {
-                            if (validation == null) {
+                            if (!removing()) {
                                 chosen.clear();
                                 updateSelection();
                             }
@@ -919,10 +928,7 @@ public final class MainActivity extends LocalizedActivity {
         ui.add(
                 selection,
                 ui.button(
-                        getString(
-                                validation == null
-                                        ? R.string.media_cleanup
-                                        : R.string.media_checking),
+                        getString(removing() ? R.string.media_checking : R.string.media_cleanup),
                         MINT,
                         BG,
                         this::review),
@@ -1020,7 +1026,7 @@ public final class MainActivity extends LocalizedActivity {
     }
 
     private void review() {
-        if (chosen.isEmpty() || validation != null) return;
+        if (chosen.isEmpty() || removing() || (sheet != null && sheet.isShowing())) return;
         List<MediaItem> items = new ArrayList<>(chosen.values());
         if (screen == DUPLICATES && copies != null) {
             for (List<MediaItem> group : copies.groups) {
@@ -1077,13 +1083,7 @@ public final class MainActivity extends LocalizedActivity {
         ui.put(
                 p,
                 ui.button(
-                        getString(R.string.media_trash),
-                        MINT,
-                        BG,
-                        () -> {
-                            d.dismiss();
-                            submit(items, false);
-                        }));
+                        getString(R.string.media_trash), MINT, BG, () -> submit(d, items, false)));
         ui.gap(p, 8);
         ui.put(
                 p,
@@ -1091,17 +1091,23 @@ public final class MainActivity extends LocalizedActivity {
                         getString(R.string.media_delete_permanently),
                         0xff41232d,
                         RED,
-                        () -> {
-                            d.dismiss();
-                            submit(items, true);
-                        }));
+                        () -> submit(d, items, true)));
         ui.gap(p, 5);
         ui.put(p, ui.button(getString(R.string.screen_cancel), 0, MUTED, d::dismiss));
         d.show();
     }
 
-    private void submit(List<MediaItem> items, boolean permanent) {
-        if (validation != null || items.isEmpty()) return;
+    private void submit(Dialog review, List<MediaItem> items, boolean permanent) {
+        if (review != sheet || !review.isShowing() || removing()) return;
+        review.dismiss();
+        // A refresh may have discarded the selection while the dialog was open.
+        // Accept this review only once, for the exact snapshots that were shown.
+        if (!resumed
+                || isFinishing()
+                || isDestroyed()
+                || items.isEmpty()
+                || chosen.size() != items.size()
+                || items.stream().anyMatch(item -> chosen.get(item.uri) != item)) return;
         if (scan != null) {
             scan.cancel();
             scan = null;
@@ -1137,12 +1143,13 @@ public final class MainActivity extends LocalizedActivity {
                                 () -> {
                                     if (signal != validation || isDestroyed()) return;
                                     validation = null;
-                                    updateSelection();
                                     if (!resumed || isFinishing()) {
+                                        updateSelection();
                                         report(getString(R.string.media_retry));
                                         return;
                                     }
                                     try {
+                                        awaitingRemoval = true;
                                         startIntentSenderForResult(
                                                 confirmation.getIntentSender(),
                                                 permanent ? PERMANENT : TRASH,
@@ -1151,6 +1158,8 @@ public final class MainActivity extends LocalizedActivity {
                                                 0,
                                                 0);
                                     } catch (Exception e) {
+                                        awaitingRemoval = false;
+                                        updateSelection();
                                         report(getString(R.string.media_confirmation_failed));
                                     }
                                 });
@@ -1171,18 +1180,19 @@ public final class MainActivity extends LocalizedActivity {
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == TRASH || request == PERMANENT) {
+            awaitingRemoval = false;
             if (result == RESULT_OK) {
                 chosen.clear();
                 copies = null;
                 storagePanel.invalidate();
                 if (screen == DUPLICATES) go(HOME);
-                updateSelection();
                 report(
                         getString(
                                 request == TRASH
                                         ? R.string.media_trashed
                                         : R.string.media_deleted));
             } else report(getString(R.string.media_cancelled));
+            updateSelection();
         }
     }
 }

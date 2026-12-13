@@ -3,7 +3,7 @@ use crate::volumes;
 use std::{
     collections::HashSet,
     env, fs,
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -170,8 +170,18 @@ fn at_or_above_mount(path: &Path, mounts: &HashSet<String>) -> bool {
         .any(|m| Path::new(public_name(m)).starts_with(path))
 }
 
+fn long_path_error() -> &'static str {
+    tr!(
+        "Имя или путь слишком длинные для Корзины. Сократите имя или путь и обновите папку.",
+        "The name or path is too long for the Trash. Shorten it and refresh the folder."
+    )
+}
+
 fn checked_metadata(path: &Path) -> Result<fs::Metadata, String> {
-    let inaccessible = |e| {
+    let inaccessible = |e: std::io::Error| {
+        if e.raw_os_error() == Some(libc::ENAMETOOLONG) {
+            return long_path_error().to_owned();
+        }
         tr_format!(
             "Не удалось проверить «{}». {e}",
             "Could not check “{}”. {e}",
@@ -281,7 +291,13 @@ fn move_to_trash(path: &Path) -> Result<(), String> {
     use gtk::gio::{self, prelude::FileExt};
     gio::File::for_path(path)
         .trash(None::<&gio::Cancellable>)
-        .map_err(|error| error.to_string())
+        .map_err(|error| {
+            if error.matches(gio::IOErrorEnum::FilenameTooLong) {
+                long_path_error().to_owned()
+            } else {
+                error.to_string()
+            }
+        })
 }
 
 #[cfg(target_os = "macos")]
@@ -290,6 +306,42 @@ fn move_to_trash(path: &Path) -> Result<(), String> {
     let mut context = trash::TrashContext::new();
     context.set_delete_method(DeleteMethod::NsFileManager);
     context.delete(path).map_err(|error| error.to_string())
+}
+
+fn check_source(current: &fs::Metadata, expected: &fs::Metadata) -> Result<(), String> {
+    if current.uid() != expected.uid()
+        || current.mode() != expected.mode()
+        || !crate::service::same_file(current, expected)
+    {
+        return Err(tr!(
+            "Объект изменился. Повторите анализ.",
+            "The item changed. Scan again."
+        )
+        .into());
+    }
+    Ok(())
+}
+
+// The component checks and canonicalization in inspect can take time.
+// Reopen without following the last link and pin the inode through the
+// native Trash call. Both native APIs still perform the move by path.
+fn move_checked(
+    path: &Path,
+    expected: &fs::Metadata,
+    move_item: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    let access = libc::O_PATH;
+    #[cfg(target_os = "macos")]
+    let access = libc::O_EVTONLY;
+    let source = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(access | libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    let current = source.metadata().map_err(|e| e.to_string())?;
+    check_source(&current, expected)?;
+    move_item(path)
 }
 
 /// Compare each object against the metadata from the confirmation dialog.
@@ -302,19 +354,13 @@ pub fn recycle(
     if paths.is_empty() {
         return Err(tr!("Выберите хотя бы один объект.", "Select at least one item.").into());
     }
-    let mounts = volumes::mount_points();
     let mut skipped = 0;
     let mut first_error = String::new();
     for (source, expected) in paths {
-        let result = inspect(source, &mounts).and_then(|(path, current)| {
-            if !crate::service::same_file(&current, expected) {
-                return Err(tr!(
-                    "Объект изменился. Повторите анализ.",
-                    "The item changed. Scan again."
-                )
-                .into());
-            }
-            move_to_trash(path)
+        // A mount can appear inside a later selection during a long batch.
+        let result = inspect(source, &volumes::mount_points()).and_then(|(path, current)| {
+            check_source(&current, expected)?;
+            move_checked(path, expected, move_to_trash)
         });
         if let Err(error) = result {
             if skipped == 0 {
@@ -342,6 +388,32 @@ pub fn recycle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn final_check_accepts_long_names_and_rejects_replacements_and_links() {
+        let dir =
+            crate::test_temp_dir().join(format!("space-cleaner-bin-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let name = dir.join(format!("{}.tmp", "🔍".repeat(62)));
+        let saved = dir.join("saved.tmp");
+        fs::write(&name, b"original").unwrap();
+        let expected = fs::symlink_metadata(&name).unwrap();
+        move_checked(&name, &expected, |actual| {
+            assert_eq!(actual, name);
+            Ok(())
+        })
+        .unwrap();
+        fs::rename(&name, &saved).unwrap();
+        fs::write(&name, b"replaced").unwrap();
+        assert!(move_checked(&name, &expected, |_| unreachable!()).is_err());
+        fs::remove_file(&name).unwrap();
+        std::os::unix::fs::symlink(&saved, &name).unwrap();
+        assert!(move_checked(&name, &expected, |_| unreachable!()).is_err());
+        fs::remove_file(&name).unwrap();
+        assert_eq!(fs::read(&saved).unwrap(), b"original");
+        fs::remove_file(&saved).unwrap();
+        fs::remove_dir(&dir).unwrap();
+    }
 
     #[test]
     fn refuses_ambiguous_names_and_sensitive_locations() {

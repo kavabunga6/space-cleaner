@@ -51,6 +51,8 @@ const messages = {
   scan: ["Сканировать", "Scan"],
   refreshFolder: ["Обновить папку", "Refresh folder"],
   refresh: ["Обновить", "Refresh"],
+  requestTooLong: ["Слишком длинный запрос. Сократите путь или текст поиска.", "Request too long. Shorten the path or search text."],
+  staleSelection: ["Результаты изменились. Выберите объекты заново.", "The results have changed. Select the items again."],
   searchFiles: ["Поиск файлов", "Search files"],
   filters: ["Фильтры", "Filters"],
   name: ["Имя", "Name"],

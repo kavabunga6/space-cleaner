@@ -8,10 +8,13 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NotDirectoryException;
 import java.nio.file.Path;
+import java.nio.file.SecureDirectoryStream;
+import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.IntConsumer;
 
 /** Directory totals for a selected subtree of one shared storage volume. */
@@ -60,6 +63,29 @@ final class DiskScan {
         }
     }
 
+    // Enumerate and stat through the same directory handle. A queued directory may
+    // have been replaced, or one of its ancestors redirected, since its discovery.
+    static void verifyDirectory(DirectoryStream<Path> opened, Path path, Object expectedKey)
+            throws IOException {
+        BasicFileAttributes live =
+                opened instanceof SecureDirectoryStream<Path> dir
+                        ? dir.getFileAttributeView(BasicFileAttributeView.class).readAttributes()
+                        : attributes(path);
+        if (!live.isDirectory() || !Objects.equals(expectedKey, live.fileKey()))
+            throw new NotDirectoryException(path.toString());
+    }
+
+    static BasicFileAttributes childAttributes(DirectoryStream<Path> opened, Path path)
+            throws IOException {
+        if (opened instanceof SecureDirectoryStream<Path> dir)
+            return dir.getFileAttributeView(
+                            path.getFileName(),
+                            BasicFileAttributeView.class,
+                            LinkOption.NOFOLLOW_LINKS)
+                    .readAttributes();
+        return attributes(path);
+    }
+
     /** Check every component of a caller-supplied path, starting at the trusted mount path. */
     static BasicFileAttributes inspect(Path volume, Path path) throws IOException {
         if (!permitted(volume, path)) throw new AccessDeniedException(String.valueOf(path));
@@ -97,9 +123,11 @@ final class DiskScan {
         }
     }
 
+    private record Pending(Path path, Object key) {}
+
     private static final class Frame {
         final Path path;
-        ArrayDeque<Path> children;
+        ArrayDeque<Pending> children;
         long bytes;
         int files, folders, skipped;
 
@@ -123,12 +151,14 @@ final class DiskScan {
         }
     }
 
-    private static Frame read(Path volume, Path folder, Progress progress) throws IOException {
+    private static Frame read(Path volume, Path folder, Object expectedKey, Progress progress)
+            throws IOException {
         Frame frame = new Frame(folder);
         boolean androidRoot =
                 folder.getNameCount() == volume.getNameCount() + 1
                         && "Android".equalsIgnoreCase(folder.getFileName().toString());
         try (DirectoryStream<Path> entries = open(folder)) {
+            verifyDirectory(entries, folder, expectedKey);
             for (Path child : entries) {
                 if ((++progress.steps & 63) == 0) progress.poll();
                 if (androidRoot && restricted(child.getFileName().toString())) {
@@ -137,8 +167,8 @@ final class DiskScan {
                 }
                 BasicFileAttributes info;
                 try {
-                    info = attributes(child);
-                } catch (IOException inaccessible) {
+                    info = childAttributes(entries, child);
+                } catch (IOException | SecurityException inaccessible) {
                     frame.skipped++;
                     continue;
                 }
@@ -148,7 +178,7 @@ final class DiskScan {
                     progress.files++;
                 } else if (info.isDirectory()) {
                     if (frame.children == null) frame.children = new ArrayDeque<>();
-                    frame.children.addLast(child);
+                    frame.children.addLast(new Pending(child, info.fileKey()));
                 } else {
                     frame.skipped++;
                 }
@@ -163,21 +193,22 @@ final class DiskScan {
             throws IOException {
         Progress progress = new Progress(check, report);
         progress.poll();
-        if (!inspect(volume, folder).isDirectory())
-            throw new NotDirectoryException(folder.toString());
+        BasicFileAttributes top = inspect(volume, folder);
+        if (!top.isDirectory()) throw new NotDirectoryException(folder.toString());
         Map<String, Totals> result = new HashMap<>();
         // Close each stream before descending. Retain only pending directory paths, never files.
         ArrayDeque<Frame> stack = new ArrayDeque<>();
-        stack.push(read(volume, folder, progress));
+        stack.push(read(volume, folder, top.fileKey(), progress));
         while (!stack.isEmpty()) {
             progress.poll();
             Frame frame = stack.peek();
             if (frame.children != null && !frame.children.isEmpty()) {
-                Path next = frame.children.removeLast();
+                Pending next = frame.children.removeLast();
                 int previous = progress.files;
                 try {
                     // A directory may have become a link while waiting in the stack.
-                    if (attributes(next).isDirectory()) stack.push(read(volume, next, progress));
+                    if (attributes(next.path()).isDirectory())
+                        stack.push(read(volume, next.path(), next.key(), progress));
                     else frame.skipped++;
                 } catch (IOException inaccessible) {
                     progress.files = previous;

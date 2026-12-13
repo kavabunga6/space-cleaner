@@ -2,7 +2,7 @@
 
 [Русский](README.md) · **English**
 
-Version 0.1.3 runs on Android 11 and later. The home screen shows free space, the largest media folders and previews of the largest files. Analysis runs locally.
+Version 0.1.4 runs on Android 11 and later. The home screen shows free space, the largest media folders and previews of the largest files. Analysis runs locally.
 
 > **GitHub Actions and releases provide a Debug APK only.** `SpaceCleaner-android-debug.apk` is a test build with debugging enabled. The Android SDK generates a temporary signing key on each workflow run. If signatures differ, you must uninstall the previous app before installing the new APK. This resets settings and folder permissions. To keep the same signature across updates, build locally and retain your test key.
 
@@ -49,6 +49,8 @@ Tap [**Size ↓**](docs/en/sort.png) below the folder totals to sort by size, na
 Long press a row to [start selecting files](docs/en/selection.png). Tap other rows to select or deselect them. The toolbar shows the count and total size. Tap **All files** to select all deletable files directly in this folder. Use × or Back to clear your selection.
 
 Tap **Delete…** to review file names and total size. Confirm with **Delete permanently**. Deletion in the folder browser **bypasses the trash**. Subfolders and their contents are excluded. Deselect any folders or protected files to enable deletion. The app refreshes the totals and reports how many files it deleted.
+
+Before deleting from shared storage, Space Cleaner rechecks the file and its parent folder. Storage that cannot identify both items or delete files through an open directory handle is read-only in this view. For folders added through the system picker, the available checks depend on the document provider. Avoid moving or replacing files in other apps during cleanup.
 
 ## Media cleanup
 

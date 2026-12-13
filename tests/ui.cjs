@@ -169,6 +169,31 @@ async function test(){
       await p.waitForSelector('.cleanup .row');
       await p.locator('.row input').first().check();
       await shot('cleanup');
+      const longPath='Каталог/'.repeat(28)+'📷'.repeat(116)+' & backup.tmp';
+      await p.evaluate(path=>{review([{...selected.values().next().value,path,name:path.split('/').at(-1)}])},longPath);
+      assert.match(await p.locator('.review strong').textContent(),/….*backup\.tmp$/u);
+      assert.ok(await p.locator('.review div').evaluate(el=>{
+        const [name,size,remove]=[...el.children].map(c=>c.getBoundingClientRect());
+        const center=r=>(r.top+r.bottom)/2;
+        return Math.abs(center(size)-center(remove))<=1&&Math.abs(center(name)-center(remove))<=1
+          && remove.bottom<=el.parentElement.getBoundingClientRect().bottom+1;
+      }));
+      assert.equal(await p.locator('.review span').first().textContent(),longPath);
+      assert.ok(await p.locator('.review').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      await shot('long-review');
+      // While the confirmation is open, compacting the index can reuse its IDs.
+      // Changing mode must not associate the old selection with a new scan.
+      await p.evaluate(()=>{generation++});
+      await p.click('dialog [data-act=directMode]');
+      await p.click('dialog [data-act=commit]');
+      assert.equal(await p.evaluate(()=>window.calls.some(r=>['deleteFiles','trash'].includes(r.cmd))),false);
+      assert.equal(await p.locator('#toast span').textContent(),await p.evaluate(()=>tr('staleSelection')));
+      await p.click('#toast [data-act=dismiss]');
+      assert.ok(await p.evaluate(async()=>{
+        const n=pending.size;
+        try {await call('search',{query:'Ж'.repeat(140000)});return false}
+        catch(e){return pending.size===n&&e.message===tr('requestTooLong')}
+      }));
       await p.click('[data-act=review]');
       await shot('review');
       assert.equal(await p.locator('dialog [data-act=commit]').isDisabled(),platform==='windows'&&width===790);

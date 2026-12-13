@@ -231,6 +231,8 @@ impl Service {
         let mut seen = HashSet::new();
         let mut paths = Vec::new();
         let mut plans = Vec::new();
+        #[cfg(windows)]
+        let mut identities = Vec::new();
         let mut issues = Vec::new();
         let mut absent = Vec::new();
         let mut current = PathBuf::new();
@@ -242,6 +244,9 @@ impl Service {
                     .path(number(&args["current"])?)
                     .ok_or(tr!("Неизвестная папка.", "Unknown folder."))?,
             );
+            // Validate the entire selection before walking a single directory.
+            // An overlapping parent and child must never yield two removal plans.
+            let mut selected = Vec::with_capacity(ids.len());
             for value in ids {
                 let id = number(value)?;
                 let path = index.path(id).filter(|_| id != 0).ok_or(tr!(
@@ -253,6 +258,19 @@ impl Service {
                         tr!("Повторяющийся объект.", "The same item was selected twice.").into(),
                     );
                 }
+                selected.push((id, path));
+            }
+            if seen
+                .iter()
+                .any(|path| path.ancestors().skip(1).any(|p| seen.contains(p)))
+            {
+                return Err(tr!(
+                    "Выберите папку или объекты внутри неё по отдельности.",
+                    "Select either the folder or individual items inside it."
+                )
+                .into());
+            }
+            for (id, path) in selected {
                 let meta = match fs::symlink_metadata(&path) {
                     Ok(m) => m,
                     Err(e) => {
@@ -287,14 +305,29 @@ impl Service {
                         ));
                         continue;
                     }
-                    let mut children = index.descendants(id);
-                    let verified = crate::permanent::prepare(&path, &meta, size, files, |p, m| {
-                        children
-                            .remove(p)
-                            .is_some_and(|child| index.matches_file(child, m))
-                    });
+                    let children = index.descendants(id);
+                    let mut checked = HashSet::new();
+                    let verified = crate::permanent::prepare(
+                        &path,
+                        &meta,
+                        size,
+                        files,
+                        |p, m| {
+                            children.get(p).is_some_and(|&child| {
+                                checked.insert(child) && index.matches_file(child, m)
+                            })
+                        },
+                        #[cfg(windows)]
+                        |p| {
+                            if p == path {
+                                Some(index.identity(id))
+                            } else {
+                                children.get(p).map(|&child| index.identity(child))
+                            }
+                        },
+                    );
                     match verified {
-                        Ok(plan) if children.is_empty() => plans.push(plan),
+                        Ok(plan) if checked.len() == children.len() => plans.push(plan),
                         Ok(_) => {
                             issues.push(tr_format!(
                                 "Состав папки изменился — {}",
@@ -308,19 +341,12 @@ impl Service {
                             continue;
                         }
                     }
+                } else {
+                    #[cfg(windows)]
+                    identities.push(index.identity(id));
                 }
                 paths.push((id, path, meta));
             }
-        }
-        if seen
-            .iter()
-            .any(|path| path.ancestors().skip(1).any(|p| seen.contains(p)))
-        {
-            return Err(tr!(
-                "Выберите папку или объекты внутри неё по отдельности.",
-                "Select either the folder or individual items inside it."
-            )
-            .into());
         }
         self.done.store((ids.len() - paths.len()) as u64, Relaxed);
         let mut changed_dirs = Vec::new();
@@ -332,7 +358,13 @@ impl Service {
                     .iter()
                     .map(|(_, p, m)| (p.clone(), m.clone()))
                     .collect::<Vec<_>>();
-                recycle::recycle(&confirmed, self.hwnd, &self.done)
+                recycle::recycle(
+                    &confirmed,
+                    self.hwnd,
+                    &self.done,
+                    #[cfg(windows)]
+                    &identities,
+                )
             };
             if let Err(e) = result {
                 issues.insert(0, e)
@@ -344,13 +376,26 @@ impl Service {
         for (id, path, meta) in &paths {
             match fs::symlink_metadata(path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => absent.push(*id),
-                Ok(m) if permanent && meta.is_dir() && m.is_dir() => {
-                    match scan::scan(path, &scan::Progress::default()) {
-                        Ok(fresh) => changed_dirs.push((path, fresh)),
-                        Err(e) => issues.push(e),
+                Err(e) => issues.push(tr_format!(
+                    "Не удалось проверить результат для «{}» — {e}",
+                    "Could not verify the result for “{}” — {e}",
+                    path.display()
+                )),
+                Ok(m) => {
+                    if issues.is_empty() {
+                        issues.push(tr_format!(
+                            "Путь всё ещё существует. Обновите папку — {}",
+                            "The path still exists. Refresh the folder — {}",
+                            path.display()
+                        ));
+                    }
+                    if permanent && meta.is_dir() && m.is_dir() {
+                        match scan::scan(path, &scan::Progress::default()) {
+                            Ok(fresh) => changed_dirs.push((path, fresh)),
+                            Err(e) => issues.push(e),
+                        }
                     }
                 }
-                _ => {}
             }
         }
         let start = Instant::now();
@@ -362,7 +407,11 @@ impl Service {
         index.remove_subtrees(&absent)?;
         for (path, fresh) in changed_dirs {
             if let Some(id) = index.find_directory(path) {
-                index.replace_subtree(id, fresh)?;
+                // Compaction can reuse IDs. Always publish a new generation
+                // after it, even when a remaining branch cannot be refreshed.
+                if let Err(e) = index.replace_subtree(id, fresh) {
+                    issues.push(e);
+                }
             }
         }
         let mut result = s.publish(&current, start);
@@ -529,6 +578,161 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = crate::test_temp_dir().join(format!(
+                "space-cleaner-actions-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn scan(&self) -> (Service, Value) {
+            let service = Service::new(0, &self.0);
+            service.state.write().unwrap().picked = Some(self.0.to_str().unwrap().into());
+            let scan = service.request("scan", &json!({"path":self.0})).unwrap();
+            let generation = &scan["generation"];
+            let list = service
+                .request("list", &json!({"generation":generation,"parent":0}))
+                .unwrap();
+            let id = list["items"][0]["id"].as_u64().unwrap();
+            (
+                service,
+                json!({"generation":generation,"current":0,"ids":[id],"confirmed":"deleteFiles"}),
+            )
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn replacing_an_item_or_descendant_with_identical_length_and_mtime_is_not_a_confirmation() {
+        for nested in [false, true] {
+            let root = Fixture::new();
+            let parent = if nested {
+                let dir = root.0.join("folder");
+                fs::create_dir(&dir).unwrap();
+                dir
+            } else {
+                root.0.clone()
+            };
+            let path = parent.join("file");
+            fs::write(&path, b"old").unwrap();
+            let time = fs::metadata(&path).unwrap().modified().unwrap();
+            let (service, args) = root.scan();
+            // Retain the old object so even filesystems that recycle IDs
+            // immediately cannot assign its ID to the new file.
+            fs::rename(&path, root.0.join("original")).unwrap();
+            fs::write(&path, b"new").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+            let response = service.request("deleteFiles", &args).unwrap();
+            assert_ne!(response["error"], "");
+            assert_eq!(response["remaining"], 1);
+            assert_eq!(fs::read(&path).unwrap(), b"new");
+            assert_eq!(fs::read(root.0.join("original")).unwrap(), b"old");
+        }
+    }
+
+    #[test]
+    fn replacing_empty_directory_requires_explicit_refresh_before_removal() {
+        let root = Fixture::new();
+        let path = root.0.join("empty");
+        fs::create_dir(&path).unwrap();
+        let (service, mut args) = root.scan();
+        fs::rename(&path, root.0.join("old")).unwrap();
+        fs::create_dir(&path).unwrap();
+        let response = service.request("deleteFiles", &args).unwrap();
+        assert_ne!(response["error"], "");
+        assert!(path.exists());
+        let refresh = service
+            .request(
+                "refresh",
+                &json!({"current":0,"id":args["ids"][0],
+            "generation":response["generation"]}),
+            )
+            .unwrap();
+        args["generation"] = refresh["generation"].clone();
+        let response = service.request("deleteFiles", &args).unwrap();
+        assert_eq!(response["error"], "");
+        assert!(!path.exists());
+        assert!(root.0.join("old").is_dir());
+    }
+
+    #[test]
+    fn competing_requests_cannot_delete_the_next_item_after_compaction() {
+        let root = Fixture::new();
+        fs::write(root.0.join("first"), [0; 2]).unwrap();
+        fs::write(root.0.join("keep"), [0; 1]).unwrap();
+        let (service, args) = root.scan();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let remove = || {
+                barrier.wait();
+                service.request("deleteFiles", &args)
+            };
+            let worker = scope.spawn(remove);
+            let result = remove();
+            let other = worker.join().unwrap();
+            assert_ne!(result.is_ok(), other.is_ok());
+            assert_eq!(result.or(other).unwrap()["error"], "");
+        });
+        assert!(!root.0.join("first").exists());
+        assert!(service.request("deleteFiles", &args).is_err());
+        assert!(root.0.join("keep").exists());
+    }
+
+    #[test]
+    fn long_unicode_paths_survive_scan_refresh_and_removal() {
+        let root = Fixture::new();
+        let parent = root.0.join("part".repeat(36));
+        fs::create_dir(&parent).unwrap();
+        let name = format!(
+            "{}{}",
+            "📷".repeat(if cfg!(windows) { 118 } else { 60 }),
+            "backup.tmp"
+        );
+        let file = parent.join(&name);
+        assert!(file.as_os_str().len() > 260);
+        fs::write(&file, b"item").unwrap();
+        let (service, mut args) = root.scan();
+        let refresh = service
+            .request(
+                "refresh",
+                &json!({"current":0,"id":args["ids"][0],
+            "generation":args["generation"]}),
+            )
+            .unwrap();
+        args["generation"] = refresh["generation"].clone();
+        let result = service
+            .request(
+                "search",
+                &json!({"generation":args["generation"],
+            "query":"backup","mode":"all"}),
+            )
+            .unwrap();
+        assert_eq!(result["items"][0]["name"], name);
+        assert_eq!(result["items"][0]["path"], json!(file));
+        args["ids"] = json!([result["items"][0]["id"]]);
+        let response = service.request("deleteFiles", &args).unwrap();
+        assert_eq!(response["error"], "");
+        assert!(!file.exists());
+        assert!(parent.is_dir());
+    }
 
     #[test]
     fn language_is_optional_in_existing_preferences_and_scoped_to_each_request() {

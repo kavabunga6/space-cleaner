@@ -17,7 +17,6 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.SecureDirectoryStream;
@@ -28,7 +27,6 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.IntConsumer;
@@ -37,15 +35,20 @@ import java.util.function.IntConsumer;
 final class LocalStorage {
     private LocalStorage() {}
 
-    private static final ConcurrentHashMap<String, DirectoryIndex> indexes =
-            new ConcurrentHashMap<>();
+    // Keep the lock stable across cache invalidation. The UI can invalidate totals
+    // without waiting for a scan or letting two workers mutate a volume at once.
+    private static final class VolumeState {
+        volatile DirectoryIndex index = new DirectoryIndex();
+    }
+
+    private static final ConcurrentHashMap<String, VolumeState> indexes = new ConcurrentHashMap<>();
 
     static boolean allowed() {
         return Environment.isExternalStorageManager();
     }
 
     static void invalidate() {
-        indexes.clear();
+        for (VolumeState state : indexes.values()) state.index = new DirectoryIndex();
     }
 
     static final class Volume {
@@ -97,10 +100,12 @@ final class LocalStorage {
         final boolean directory, removable;
         final long bytes, modified;
         final int files, folders, skipped;
-        private final Object key;
+        private final LocalFile version;
 
         boolean sameKey(Entry other) {
-            return Objects.equals(key, other.key);
+            return version == null
+                    ? other.version == null
+                    : other.version != null && version.sameVersion(other.version);
         }
 
         Entry(Path file, Volume volume, DiskScan.Totals summary) {
@@ -114,14 +119,14 @@ final class LocalStorage {
             name = path.equals(volume.root) ? volume.name : file.getFileName().toString();
             mime = "vnd.android.document/directory";
             this.modified = modified;
-            key = null;
+            version = null;
             bytes = summary == null ? 0 : summary.bytes;
             files = summary == null ? 0 : summary.files;
             folders = summary == null ? 0 : summary.folders;
             skipped = summary == null ? 1 : summary.skipped;
         }
 
-        Entry(Path file, Volume volume, BasicFileAttributes a) {
+        Entry(Path file, Volume volume, Object parentKey, BasicFileAttributes a) {
             directory = false;
             path = file.toString();
             name = file.getFileName().toString();
@@ -130,8 +135,12 @@ final class LocalStorage {
             mime = type == null ? "application/octet-stream" : type;
             bytes = a.size();
             modified = a.lastModifiedTime().toMillis();
-            key = a.fileKey();
-            removable = !volume.readOnly && modified > 0 && !name.startsWith(".pending-");
+            version = new LocalFile(parentKey, a);
+            removable =
+                    !volume.readOnly
+                            && version.identifiable()
+                            && modified > 0
+                            && !name.startsWith(".pending-");
             files = 1;
             folders = skipped = 0;
         }
@@ -150,8 +159,9 @@ final class LocalStorage {
         Volume disk = mounted(c, volume);
         Path root = Paths.get(volume);
         Path dir = Paths.get(folder);
-        DirectoryIndex index = indexes.computeIfAbsent(volume, key -> new DirectoryIndex());
-        synchronized (index) {
+        VolumeState state = indexes.computeIfAbsent(volume, key -> new VolumeState());
+        synchronized (state) {
+            DirectoryIndex index = state.index;
             signal.throwIfCanceled();
             BasicFileAttributes parent = DiskScan.inspect(root, dir);
             if (!parent.isDirectory())
@@ -171,15 +181,17 @@ final class LocalStorage {
             }
             List<Entry> rows = new ArrayList<>();
             try (DirectoryStream<Path> children = Files.newDirectoryStream(dir)) {
+                DiskScan.verifyDirectory(children, dir, parent.fileKey());
+                Object parentKey =
+                        children instanceof SecureDirectoryStream<?> ? parent.fileKey() : null;
                 for (Path child : children) {
                     signal.throwIfCanceled();
                     if (!DiskScan.permitted(root, child)) continue;
+                    // The UI stores paths as strings. Never act on a different file if
+                    // this name contains bytes that cannot round-trip through UTF-8.
+                    if (!child.equals(Paths.get(child.toString()))) continue;
                     try {
-                        BasicFileAttributes a =
-                                Files.readAttributes(
-                                        child,
-                                        BasicFileAttributes.class,
-                                        LinkOption.NOFOLLOW_LINKS);
+                        BasicFileAttributes a = DiskScan.childAttributes(children, child);
                         if (a.isDirectory())
                             rows.add(
                                     new Entry(
@@ -187,7 +199,7 @@ final class LocalStorage {
                                             disk,
                                             index.get(child.toString()),
                                             a.lastModifiedTime().toMillis()));
-                        else if (a.isRegularFile()) rows.add(new Entry(child, disk, a));
+                        else if (a.isRegularFile()) rows.add(new Entry(child, disk, parentKey, a));
                     } catch (IOException | SecurityException inaccessible) {
                         // A file can disappear between enumeration and stat.
                     }
@@ -226,9 +238,10 @@ final class LocalStorage {
 
     static List<Entry> shortcuts(Context c, Volume volume) {
         List<Entry> rows = new ArrayList<>();
-        DirectoryIndex index = indexes.get(volume.root);
-        if (index == null || !allowed()) return rows;
-        synchronized (index) {
+        VolumeState state = indexes.get(volume.root);
+        if (state == null || !allowed()) return rows;
+        synchronized (state) {
+            DirectoryIndex index = state.index;
             for (String folder : pins(c, volume.root)) {
                 if (DiskScan.permitted(Paths.get(volume.root), Paths.get(folder)))
                     rows.add(new Entry(Paths.get(folder), volume, index.get(folder)));
@@ -245,29 +258,24 @@ final class LocalStorage {
         if (item.directory) throw new IOException(c.getString(R.string.storage_expected_file));
         Path path = Paths.get(item.path);
         BasicFileAttributes live = DiskScan.inspect(Paths.get(volume.root), path);
-        if (!live.isRegularFile()
-                || live.size() != item.bytes
-                || !Objects.equals(live.fileKey(), item.key)
-                || live.lastModifiedTime().toMillis() != item.modified)
+        if (!item.version.matches(live))
             throw new IOException(c.getString(R.string.storage_file_changed));
         return path;
     }
 
-    static boolean remove(Context c, String volume, Entry item) throws IOException {
-        Volume disk = mounted(c, volume);
-        if (disk.readOnly || !item.removable) return false;
-        Path file = verify(c, disk, item);
-        DirectoryIndex index = indexes.computeIfAbsent(volume, key -> new DirectoryIndex());
+    static boolean remove(Context c, String volume, Entry item, CancellationSignal signal)
+            throws IOException {
+        if (!item.removable) return false;
+        VolumeState state = indexes.computeIfAbsent(volume, key -> new VolumeState());
         // A concurrent scan must see both the file and its contribution, or neither.
-        synchronized (index) {
-            try (DirectoryStream<Path> parent = Files.newDirectoryStream(file.getParent())) {
-                if (!allowed() || Thread.currentThread().isInterrupted()) return false;
-                verify(c, disk, item);
-                if (parent instanceof SecureDirectoryStream<Path> anchored)
-                    anchored.deleteFile(file.getFileName());
-                else Files.delete(file);
-                index.fileRemoved(volume, file.getParent().toString(), item.bytes);
-            }
+        synchronized (state) {
+            signal.throwIfCanceled();
+            if (Thread.currentThread().isInterrupted() || mounted(c, volume).readOnly) return false;
+            DirectoryIndex index = state.index;
+            Path file = Paths.get(item.path);
+            if (!item.version.remove(Paths.get(volume), file, signal::throwIfCanceled))
+                return false;
+            index.fileRemoved(volume, file.getParent().toString(), item.bytes);
             return true;
         }
     }

@@ -133,7 +133,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_devtools(false)
         .with_hotkeys_zoom(true)
         .with_ipc_handler(move |req| {
-            if req.body().len() > 65536 {
+            // Allow extended Windows paths including UTF-8 and JSON escaping.
+            if req.body().len() > 256 * 1024 {
                 return;
             }
             let Ok(Request { seq, cmd, args }) = serde_json::from_str(req.body()) else {

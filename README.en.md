@@ -74,6 +74,8 @@ The tree shows logical file sizes and counts each hard link separately. Compress
 
 Select up to 500 items and click **Clean up…**. For a single item, right-click it or open its **…** menu. Select either a folder or individual files inside it.
 
+Confirmation applies to the scan you reviewed. If the path now points to a different item or a file's size or modification time has changed, Space Cleaner skips it. Refresh the folder and review your selection again. On Windows, items without a usable file system ID are available for inspection only.
+
 | Mode | What happens |
 | --- | --- |
 | **Move to trash** | The entire folder moves to the Recycle Bin on Windows or Trash on macOS and Linux, including any contents the scan skipped. You usually reclaim space when you empty it. On Windows, Space Cleaner checks for an explicit Recycle Bin size limit on the drive. |
@@ -81,6 +83,8 @@ Select up to 500 items and click **Clean up…**. For a single item, right-click
 
 > [!WARNING]
 > Permanent deletion cannot be undone. If a file becomes inaccessible during cleanup, some files may already have been deleted. If moving an item to the Recycle Bin or Trash fails, Space Cleaner never switches to permanent deletion automatically.
+>
+> Avoid editing the selected folders in other apps during cleanup. When moving items to the system trash or deleting by name on macOS and Linux, another process can still replace a file between the last check and the operation.
 
 Space Cleaner protects system paths from cleanup. On Windows, cleanup is available on fixed local drives. On macOS and Linux, run the app as a regular user and select files you own. Cleanup is disabled when running as root.
 

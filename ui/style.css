@@ -253,8 +253,10 @@ dd {margin:0}
 .toggle input {display:flex;align-items:center;width:36px;height:21px;padding:2px;border-radius:12px;background:#3f4652;border:0}
 .toggle input:before,.toggle input:checked:before {content:"";display:block;width:15px;height:15px;border:0;border-radius:50%;background:#fff;transform:none;transition:transform .18s}
 .toggle input:checked:before {background:#0b3226;transform:translateX(15px)}
-.review {max-height:35vh;overflow:auto;margin-top:15px}
-.review div {display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto auto;gap:12px;padding:10px 0;border-top:1px solid #ffffff0f;font-size:.92rem;overflow-wrap:anywhere}
+.review {margin-top:8px;max-height:27vh;overflow:auto}
+.review div {display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto auto;gap:4px 12px;padding:8px 0 12px;border-top:1px solid #ffffff0f;font-size:.92rem;overflow-wrap:anywhere}
+.review strong,.review span {white-space:break-spaces;unicode-bidi:isolate}
+.review span {grid-column:1/-1;color:#b8c2d0}
 @keyframes rise {from{opacity:0;transform:translateY(6px)}}
 @keyframes open {from{opacity:0;transform:translateY(-5px)}}
 @keyframes spin {to{transform:rotate(360deg)}}
@@ -469,7 +471,6 @@ dialog .btn.red:hover:not(:disabled) {background:#4b222c}
 .remove-modes [data-act=directMode][aria-pressed=true] {background:#47232d;color:#ffa1aa}
 .notice {font-size:.96rem;margin:14px 0 16px}
 .notice.warn {color:#ffa3a9}
-.review {margin-top:8px;max-height:27vh}
 #selectMenu {margin-right:12px}
 .entry-name,.entry-actions,#menu-selection {display:flex;align-items:center;min-width:0;gap:12px}
 .entry-actions {gap:6px;justify-content:flex-end}

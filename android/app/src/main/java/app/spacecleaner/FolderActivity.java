@@ -1005,6 +1005,7 @@ public final class FolderActivity extends LocalizedActivity {
     }
 
     private void clearSelection() {
+        if (active != null) return;
         selection.clear();
         selectionChanged();
     }
@@ -1156,6 +1157,7 @@ public final class FolderActivity extends LocalizedActivity {
     }
 
     private Dialog newDialog() {
+        if (activeDialog != null) activeDialog.dismiss();
         Dialog dialog = new Dialog(this);
         activeDialog = dialog;
         dialog.setOnDismissListener(
@@ -1260,6 +1262,7 @@ public final class FolderActivity extends LocalizedActivity {
         body.addView(warning);
         Runnable confirm =
                 () -> {
+                    if (dialog != activeDialog || !dialog.isShowing()) return;
                     dialog.dismiss();
                     remove(targets);
                 };
@@ -1378,7 +1381,8 @@ public final class FolderActivity extends LocalizedActivity {
                 signal.throwIfCanceled();
                 ids.add(rows.getString(0));
             }
-            if (rows.getExtras().containsKey(DocumentsContract.EXTRA_ERROR))
+            if (rows.getExtras().getBoolean(DocumentsContract.EXTRA_LOADING)
+                    || rows.getExtras().containsKey(DocumentsContract.EXTRA_ERROR))
                 return Collections.emptySet();
             return ids;
         } catch (RuntimeException unavailable) {
@@ -1386,12 +1390,31 @@ public final class FolderActivity extends LocalizedActivity {
         }
     }
 
-    private boolean removeFile(Node item, Uri selected, CancellationSignal signal)
+    private boolean stillInFolder(Uri selected, String folder, String id) throws IOException {
+        Uri file = doc(selected, id);
+        try {
+            DocumentsContract.Path path =
+                    DocumentsContract.findDocumentPath(getContentResolver(), file);
+            if (path == null) return false;
+            List<String> ids = path.getPath();
+            return ids.size() >= 2
+                    && folder.equals(ids.get(ids.size() - 2))
+                    && id.equals(ids.get(ids.size() - 1));
+        } catch (UnsupportedOperationException unavailable) {
+            // Providers can omit canonical paths. Repeat the subtree check as
+            // close as possible to deletion, in addition to the batch listing.
+            return DocumentsContract.isChildDocument(
+                    getContentResolver(), doc(selected, folder), file);
+        }
+    }
+
+    private boolean removeFile(Node item, Uri selected, String folder, CancellationSignal signal)
             throws IOException {
         signal.throwIfCanceled();
-        if (item.local != null) return LocalStorage.remove(this, volume, item.local);
+        if (item.local != null) return LocalStorage.remove(this, volume, item.local, signal);
         Node live = metadata(this, selected, item.id, signal);
         if (!live.removable() || !new Version(item).matches(live)) return false;
+        if (!stillInFolder(selected, folder, item.id)) return false;
         signal.throwIfCanceled();
         return DocumentsContract.deleteDocument(getContentResolver(), doc(selected, item.id));
     }
@@ -1421,7 +1444,7 @@ public final class FolderActivity extends LocalizedActivity {
                         Node item = targets.get(i);
                         try {
                             if ((children == null || children.contains(item.id))
-                                    && removeFile(item, selected, signal)) {
+                                    && removeFile(item, selected, folder, signal)) {
                                 removed.add(item);
                             }
                         } catch (IOException | RuntimeException ignored) {

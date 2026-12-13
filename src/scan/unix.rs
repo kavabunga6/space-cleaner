@@ -1,11 +1,12 @@
 use super::{
-    classify::Folder, fs, io, modified_seconds, signature, Batch, Entry, MetadataExt, Path,
-    PathBuf, Progress, Relaxed, FOLDER,
+    classify::Folder, fs, modified_seconds, signature, Batch, Entry, MetadataExt, Path, PathBuf,
+    Progress, Relaxed, FOLDER,
 };
 use std::{
     collections::{HashMap, HashSet},
     env,
     ffi::OsString,
+    io,
     sync::Mutex,
 };
 
@@ -159,6 +160,7 @@ impl Batch {
         path: &str,
         policy: &Policy,
         progress: &Progress,
+        expected: u64,
     ) -> io::Result<()> {
         let path = Path::new(path);
         // Check the directory again after it has left the work queue. The
@@ -166,6 +168,7 @@ impl Batch {
         let dir = fs::symlink_metadata(path)?;
         if !dir.is_dir()
             || dir.dev() != policy.device
+            || dir.ino() != expected
             || !policy.visited.lock().unwrap().insert(dir.ino())
         {
             return Err(io::Error::other(tr!(
@@ -207,6 +210,8 @@ impl Batch {
                 name_start: self.names.len() as u32,
                 signature: signature(name),
                 modified: modified_seconds(&meta),
+                subsecond: super::modified_subsecond(&meta),
+                file_id: meta.ino(),
                 ..Entry::default()
             };
             if meta.is_dir() {
