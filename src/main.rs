@@ -12,6 +12,20 @@ mod system;
 #[cfg(unix)]
 mod volumes;
 
+// Cleanup intentionally rejects path aliases. On Windows, TEMP can contain
+// an 8.3 profile name, and canonicalize adds the verbatim path prefix.
+#[cfg(test)]
+fn test_temp_dir() -> std::path::PathBuf {
+    let path = std::env::temp_dir().canonicalize().unwrap();
+    #[cfg(windows)]
+    if let Some(full) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        let full = std::path::Path::new(full);
+        assert!(full.is_absolute());
+        return full.to_owned();
+    }
+    path
+}
+
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;

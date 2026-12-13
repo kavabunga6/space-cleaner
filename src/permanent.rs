@@ -337,7 +337,7 @@ mod tests {
             #[cfg(target_os = "macos")]
             let base = PathBuf::from("/private/tmp");
             #[cfg(not(target_os = "macos"))]
-            let base = std::env::temp_dir();
+            let base = crate::test_temp_dir();
             let dir = base.join(format!(
                 "space-cleaner-delete-test-{}-{}",
                 std::process::id(),

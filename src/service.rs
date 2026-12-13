@@ -466,10 +466,8 @@ mod tests {
     #[test]
     fn refresh_and_cleanup_stay_inside_the_requested_branch() {
         let root =
-            std::env::temp_dir().join(format!("space-cleaner-service-{}", std::process::id()));
+            crate::test_temp_dir().join(format!("space-cleaner-service-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        #[cfg(unix)]
-        let root = root.canonicalize().unwrap();
         let service = Service::new(0, &root);
         service.state.write().unwrap().picked = Some(root.to_str().unwrap().into());
         let target = root.join("active");
