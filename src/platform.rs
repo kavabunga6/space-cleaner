@@ -94,7 +94,10 @@ pub fn pick(hwnd: isize) -> Result<Option<String>, String> {
         picker.SetOptions(
             FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT,
         )?;
-        picker.SetTitle(w!("Выберите папку для анализа"))?;
+        picker.SetTitle(tr!(
+            w!("Выберите папку для анализа"),
+            w!("Choose a folder to scan")
+        ))?;
         if let Err(e) = picker.Show(Some(HWND(hwnd as _))) {
             if e.code().0 as u32 == 0x800704c7 {
                 return Ok(None);
@@ -133,7 +136,11 @@ pub fn apps_settings(hwnd: isize) -> Result<(), String> {
     if result as isize > 32 {
         Ok(())
     } else {
-        Err("Не удалось открыть параметры Windows.".into())
+        Err(tr!(
+            "Не удалось открыть параметры Windows.",
+            "Could not open Windows Settings."
+        )
+        .into())
     }
 }
 

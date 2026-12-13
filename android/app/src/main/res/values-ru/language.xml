@@ -1,0 +1,5 @@
+<resources>
+    <string name="language_title">Язык</string>
+    <string name="language_system">Как в системе</string>
+    <string name="language_tag">ru</string>
+</resources>

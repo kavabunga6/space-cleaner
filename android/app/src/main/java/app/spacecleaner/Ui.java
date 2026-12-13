@@ -8,8 +8,6 @@ import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
 
-import java.util.Locale;
-
 final class Ui {
     static final int BG = 0xff0e1116,
             PANEL = 0xff191e26,
@@ -23,7 +21,13 @@ final class Ui {
             ORANGE = 0xffffbd74,
             RED = 0xffff8995;
     static final int MATCH = -1, WRAP = -2;
-    static final Locale RU = Locale.forLanguageTag("ru");
+    private static final int[] UNITS = {
+        R.string.media_byte,
+        R.string.media_kb,
+        R.string.media_mb,
+        R.string.media_gb,
+        R.string.media_tb
+    };
     final Context c;
 
     Ui(Context c) {
@@ -146,25 +150,28 @@ final class Ui {
     }
 
     static String bytes(long n) {
-        String[] units = {"Б", "КБ", "МБ", "ГБ", "ТБ"};
         double v = n;
         int k = 0;
-        while (v >= 1024 && k < 4) {
+        while (v >= 1024 && k < UNITS.length - 1) {
             v /= 1024;
             k++;
         }
-        return String.format(RU, v >= 100 || k == 0 ? "%.0f %s" : "%.1f %s", v, units[k]);
+        return String.format(
+                Language.locale(),
+                v >= 100 || k == 0 ? "%.0f %s" : "%.1f %s",
+                v,
+                Language.resources().getString(UNITS[k]));
     }
 
     static String count(int n) {
-        return String.format(RU, "%,d", n);
+        return String.format(Language.locale(), "%,d", n);
     }
 
     static String duration(long ms) {
         long s = ms / 1000;
         return s < 3600
-                ? String.format(RU, "%d:%02d", s / 60, s % 60)
-                : String.format(RU, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
+                ? String.format(Language.locale(), "%d:%02d", s / 60, s % 60)
+                : String.format(Language.locale(), "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
     }
 
     static final class Ring extends View {

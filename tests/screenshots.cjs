@@ -7,14 +7,19 @@ const read = file => fs.readFileSync('ui/' + file, 'utf8');
 const html = read('index.html')
   .replace('/* STYLE */', () => read('style.css'))
   .replace('<!-- LOGO -->', () => read('mark.svg'))
+  .replace('/* I18N */', () => read('i18n.js'))
   .replace('/* APP */', () => read('app.js'))
   .replace('/* SYSTEM */', () => read('windows.js'));
 
-function demo() {
+const english = process.argv.includes('--en');
+const output = english ? 'docs/screenshots/en' : 'docs/screenshots';
+
+function demo(english) {
+  const label = (ru, en) => english ? en : ru;
   const gb = n => Math.round(n * 1024 ** 3);
   const drives = [
-    { path: 'C:\\', label: 'Система', total: gb(476), free: gb(120), fs: 'NTFS', system: true },
-    { path: 'E:\\', label: 'Архив', total: gb(931), free: gb(573), fs: 'NTFS', system: false }
+    { path: 'C:\\', label: label('Система', 'System'), total: gb(476), free: gb(120), fs: 'NTFS', system: true },
+    { path: 'E:\\', label: label('Архив', 'Archive'), total: gb(931), free: gb(573), fs: 'NTFS', system: false }
   ];
   const types = Object.entries({
     apps: 108, video: 84, archives: 54, images: 38, documents: 27, audio: 18, other: 27
@@ -28,24 +33,46 @@ function demo() {
     };
   }
   const root = branch('C:\\', 356, 986740, [
-    ['Медиатека', 124, 18842, [
-      ['Видеопроекты', 68, 1285, [['Исходники', 37], ['Монтаж', 21], ['Экспорт', 10]]],
-      ['Фотографии', 32, 12342, [['2025', 14], ['2024', 9], ['2023', 6], ['Панорамы', 3]]],
-      ['Музыка', 18, 4342, [['Альбомы', 12], ['Записи', 6]]],
-      ['Графика', 6, 873, [['Текстуры', 4], ['Иконки', 2]]]
+    [label('Медиатека', 'Media'), 124, 18842, [
+      [label('Видеопроекты', 'Video projects'), 68, 1285, [
+        [label('Исходники', 'Footage'), 37],
+        [label('Монтаж', 'Edits'), 21],
+        [label('Экспорт', 'Exports'), 10]
+      ]],
+      [label('Фотографии', 'Photos'), 32, 12342, [['2025', 14], ['2024', 9], ['2023', 6], [label('Панорамы', 'Panoramas'), 3]]],
+      [label('Музыка', 'Music'), 18, 4342, [
+        [label('Альбомы', 'Albums'), 12],
+        [label('Записи', 'Recordings'), 6]
+      ]],
+      [label('Графика', 'Graphics'), 6, 873, [
+        [label('Текстуры', 'Textures'), 4],
+        [label('Иконки', 'Icons'), 2]
+      ]]
     ]],
     ['Program Files', 82, 283614, [
       ['FrameMill', 27, 24781, [['Assets', 18], ['Tools', 6], ['Fonts', 3]]],
       ['Orbit CAD', 19, 18324, [['Library', 11], ['Content', 8]]],
       ['Northwave', 14], ['Pine Office', 10], ['ArcLight', 7], ['Ink Studio', 5]
     ]],
-    ['Проекты', 56, 117652, [
-      ['Дизайн', 28, 41372, [['Макеты', 16], ['Шрифты', 7], ['Обложки', 5]]],
-      ['Разработка', 15], ['Ресурсы', 9], ['Презентации', 4]
+    [label('Проекты', 'Projects'), 56, 117652, [
+      [label('Дизайн', 'Design'), 28, 41372, [
+        [label('Макеты', 'Layouts'), 16],
+        [label('Шрифты', 'Fonts'), 7],
+        [label('Обложки', 'Covers'), 5]
+      ]],
+      [label('Разработка', 'Development'), 15], [label('Ресурсы', 'Assets'), 9], [label('Презентации', 'Presentations'), 4]
     ]],
     ['Windows', 39, 389516, [['WinSxS', 16], ['System32', 11], ['Installer', 8], ['Fonts', 4]]],
-    ['Загрузки', 29, 2158, [['Образы', 17], ['Архивы', 8], ['Установщики', 4]]],
-    ['Документы', 16, 27545, [['Книги', 9], ['Чертежи', 5], ['Отчёты', 2]]],
+    [label('Загрузки', 'Downloads'), 29, 2158, [
+      [label('Образы', 'Disk images'), 17],
+      [label('Архивы', 'Archives'), 8],
+      [label('Установщики', 'Installers'), 4]
+    ]],
+    [label('Документы', 'Documents'), 16, 27545, [
+      [label('Книги', 'Books'), 9],
+      [label('Чертежи', 'Drawings'), 5],
+      [label('Отчёты', 'Reports'), 2]
+    ]],
     ['ProgramData', 10, 147413, [['Package Cache', 7], ['Logs', 3]]]
   ]);
   const stats = {
@@ -54,14 +81,14 @@ function demo() {
     oldCount: 2846, oldBytes: gb(42.8)
   };
   const large = [
-    ['Медиатека\\Видеопроекты\\Таймлапс_4K.mov', 12.8, '2025-08-19'],
-    ['Загрузки\\Образы\\StudioPack.iso', 9.6, '2025-04-23'],
-    ['Медиатека\\Фотографии\\Панорамы_2024.zip', 7.3, '2025-01-11'],
-    ['Загрузки\\Архивы\\Textures_HD.7z', 5.2, '2025-07-14'],
-    ['Медиатека\\Видеопроекты\\Фестиваль.mp4', 4.7, '2025-06-08'],
-    ['Загрузки\\Установщики\\OrbitCAD_Setup.exe', 3.4, '2025-02-26'],
-    ['Медиатека\\Музыка\\Записи\\Концерт.wav', 2.9, '2025-05-04'],
-    ['Медиатека\\Графика\\Плакат.psd', 1.6, '2025-03-17']
+    [label('Медиатека\\Видеопроекты\\Таймлапс_4K.mov', 'Media\\Video projects\\TimeLapse_4K.mov'), 12.8, '2025-08-19'],
+    [label('Загрузки\\Образы\\StudioPack.iso', 'Downloads\\Disk images\\StudioPack.iso'), 9.6, '2025-04-23'],
+    [label('Медиатека\\Фотографии\\Панорамы_2024.zip', 'Media\\Photos\\Panoramas_2024.zip'), 7.3, '2025-01-11'],
+    [label('Загрузки\\Архивы\\Textures_HD.7z', 'Downloads\\Archives\\Textures_HD.7z'), 5.2, '2025-07-14'],
+    [label('Медиатека\\Видеопроекты\\Фестиваль.mp4', 'Media\\Video projects\\Festival.mp4'), 4.7, '2025-06-08'],
+    [label('Загрузки\\Установщики\\OrbitCAD_Setup.exe', 'Downloads\\Installers\\OrbitCAD_Setup.exe'), 3.4, '2025-02-26'],
+    [label('Медиатека\\Музыка\\Записи\\Концерт.wav', 'Media\\Music\\Recordings\\LiveShow.wav'), 2.9, '2025-05-04'],
+    [label('Медиатека\\Графика\\Плакат.psd', 'Media\\Graphics\\Poster.psd'), 1.6, '2025-03-17']
   ].map(([relative, size, day]) => ({
     id: next++, name: relative.split('\\').pop(), size: gb(size), reason: 'large',
     path: 'C:\\' + relative, modified: Date.parse(day + 'T12:00:00Z') / 1000
@@ -78,15 +105,17 @@ function demo() {
     ['VectorZip', 'Vector Utilities', '9.0.3', '2025-08-03', 0.31]
   ].map(([name, publisher, version, installed, size, method = 'exe'], i) =>
     ({ id: String(i), name, publisher, version, installed, size: gb(size), method }));
+  const files = label('Файлы', 'Files');
+  const both = label('Файлы и папки', 'Files and folders');
   const menu = [
-    ['Открыть в PixelPad', 'PixelPad\\editor.exe', 'Файлы', 'broken'],
-    ['Сжать в QuickPack', 'QuickPack\\pack.exe', 'Файлы и папки', 'broken'],
-    ['Синхронизация Bluepeak', 'Bluepeak\\sync.dll', 'Папки', 'disabled'],
-    ['Просмотр в ArcLight', 'ArcLight\\preview.dll', 'Файлы', 'unknown'],
-    ['Добавить в архив', 'VectorZip\\zip.dll', 'Файлы и папки', 'ok'],
-    ['Открыть в Ink Studio', 'Ink Studio\\ink.exe', 'Файлы', 'ok'],
-    ['Отправить в Quill Notes', 'Quill\\notes.exe', 'Файлы', 'ok'],
-    ['Создать проект Orbit', 'Orbit CAD\\orbit.exe', 'Фон папки', 'ok']
+    [label('Открыть в PixelPad', 'Open with PixelPad'), 'PixelPad\\editor.exe', files, 'broken'],
+    [label('Сжать в QuickPack', 'Compress with QuickPack'), 'QuickPack\\pack.exe', both, 'broken'],
+    [label('Синхронизация Bluepeak', 'Sync with Bluepeak'), 'Bluepeak\\sync.dll', label('Папки', 'Folders'), 'disabled'],
+    [label('Просмотр в ArcLight', 'Preview in ArcLight'), 'ArcLight\\preview.dll', files, 'unknown'],
+    [label('Добавить в архив', 'Add to archive'), 'VectorZip\\zip.dll', both, 'ok'],
+    [label('Открыть в Ink Studio', 'Open with Ink Studio'), 'Ink Studio\\ink.exe', files, 'ok'],
+    [label('Отправить в Quill Notes', 'Send to Quill Notes'), 'Quill\\notes.exe', files, 'ok'],
+    [label('Создать проект Orbit', 'New Orbit project'), 'Orbit CAD\\orbit.exe', label('Фон папки', 'Folder background'), 'ok']
   ].map(([name, path, scope, state], i) => ({
     id: String(i), name, target: 'C:\\Program Files\\' + path, scope, state,
     canToggle: true, canRemove: true
@@ -110,14 +139,14 @@ function demo() {
 async function capture() {
   const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge' });
   try {
-    fs.mkdirSync('docs/screenshots', { recursive: true });
+    fs.mkdirSync(output, { recursive: true });
     const page = await browser.newPage({
       viewport: { width: 1376, height: 900 }, deviceScaleFactor: 1.5,
-      locale: 'ru-RU', timezoneId: 'UTC', reducedMotion: 'reduce', offline: true
+      locale: english ? 'en-US' : 'ru-RU', timezoneId: 'UTC', reducedMotion: 'reduce', offline: true
     });
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
-    await page.evaluate(demo);
+    await page.evaluate(demo, english);
     await page.setContent(html);
     await page.evaluate(() => document.fonts.ready);
 
@@ -129,8 +158,10 @@ async function capture() {
         return Math.ceil(innerHeight + el.getBoundingClientRect().bottom - panel.getBoundingClientRect().bottom);
       });
       await page.setViewportSize({ width: 1376, height });
-      const issues = await page.evaluate(() => {
+      const issues = await page.evaluate(english => {
         const problems = [];
+        if (document.documentElement.lang !== (english ? 'en' : 'ru')) problems.push('unexpected locale');
+        if (english && /\p{Script=Cyrillic}/u.test(document.body.innerText)) problems.push('untranslated text');
         for (const group of document.querySelectorAll('header .actions,.toolbar,.suggestions,#menu-selection,.entry-actions')) {
           const controls = [...group.querySelectorAll(':scope > button,:scope > .select,:scope > .search')]
             .map(el => el.getBoundingClientRect()).filter(r => r.width);
@@ -140,9 +171,9 @@ async function capture() {
         }
         if (!document.querySelector('#toast').hidden) problems.push('unexpected notification');
         return problems;
-      });
+      }, english);
       assert.deepEqual([...errors, ...issues], []);
-      await page.screenshot({path: 'docs/screenshots/' + name + '.png', animations: 'disabled'});
+      await page.screenshot({path: `${output}/${name}.png`, animations: 'disabled'});
       console.log(name, page.viewportSize());
     }
     await page.locator('[data-act=expand]').first().click();

@@ -23,6 +23,19 @@ impl Drop for TestDir {
 }
 
 #[test]
+fn localized_progress_keeps_equal_user_folder_names_verbatim() {
+    let progress = Progress::default();
+    progress.record(0, "", 10);
+    progress.record(1, "Файлы в корне", 20);
+    let preview = crate::i18n::Language::En.with(|| progress.preview());
+    assert_eq!(
+        preview,
+        json!([["Файлы в корне", 20], ["Files in the root", 10]])
+    );
+    assert_eq!(progress.preview()[1][0], "Файлы в корне");
+}
+
+#[test]
 fn nested_sizes_breadcrumbs_search_and_validation() {
     let dir = TestDir::new();
     let nested = dir.0.join("Фото").join("Море");

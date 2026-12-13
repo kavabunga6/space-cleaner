@@ -175,6 +175,20 @@ public final class Applications {
     // Android assigns each profile a block of 100,000 UIDs (UserHandle.PER_USER_RANGE).
     private static final int UID_RANGE = 100_000;
 
+    // Resolve user-facing messages in the current Activity, never from raw process output.
+    static final class OperationError extends IOException {
+        final int messageId;
+
+        OperationError(int messageId) {
+            this(messageId, null);
+        }
+
+        OperationError(int messageId, Throwable cause) {
+            super(cause);
+            this.messageId = messageId;
+        }
+    }
+
     static String uninstallCommand(int user, Identity selected, String self) throws IOException {
         if (user < 0
                 || user > Integer.MAX_VALUE / UID_RANGE
@@ -183,7 +197,7 @@ public final class Applications {
                 || !allowedName(self, selected.name, selected.name)
                 || selected.versionCode < 0
                 || selected.versionCode == Long.MAX_VALUE) {
-            throw new IOException("Недопустимый профиль, версия или имя пакета.");
+            throw new OperationError(R.string.apps_invalid_package);
         }
         // Package Manager rechecks the exact long version after any su permission dialog.
         return "/system/bin/pm uninstall --user "
@@ -199,11 +213,10 @@ public final class Applications {
         int user = android.os.Process.myUid() / UID_RANGE;
         String command = uninstallCommand(user, selected.identity, context.getPackageName());
         if (!stillInstalled(context, selected)) {
-            throw new IOException("Приложение изменилось. Обновите список.");
+            throw new OperationError(R.string.apps_changed);
         }
         if (!runSu(command, "Success")) {
-            throw new IOException(
-                    "Удаление не подтверждено. Проверьте права root и список приложений.");
+            throw new OperationError(R.string.apps_not_confirmed);
         }
     }
 
@@ -228,7 +241,7 @@ public final class Applications {
             reader.setDaemon(true);
             reader.start();
             if (!process.waitFor(30, TimeUnit.SECONDS)) {
-                throw new IOException("Истекло время ожидания root. Обновите список приложений.");
+                throw new OperationError(R.string.apps_root_timeout);
             }
             if (process.exitValue() != 0) return false;
             for (String line : output.get(1, TimeUnit.SECONDS).split("\n")) {
@@ -237,10 +250,9 @@ public final class Applications {
             return false;
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
-            throw new IOException("Ожидание остановлено. Обновите список приложений.", stopped);
+            throw new OperationError(R.string.apps_root_interrupted, stopped);
         } catch (ExecutionException | TimeoutException error) {
-            throw new IOException(
-                    "Не удалось проверить результат. Обновите список приложений.", error);
+            throw new OperationError(R.string.apps_root_unverified, error);
         } finally {
             if (process.isAlive()) process.destroyForcibly();
         }

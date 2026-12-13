@@ -157,37 +157,51 @@ final class StoragePanel implements AutoCloseable {
             ui.add(offer, ui.icon(R.drawable.ic_album, MINT), 24, 24);
             ui.gap(offer, 12);
             LinearLayout copy = ui.add(offer, ui.col(), 0, WRAP, 1);
-            ui.put(copy, ui.text("Открыть доступ к папкам", 16, MINT, true));
+            ui.put(copy, ui.text(host.getString(R.string.storage_enable), 16, MINT, true));
             ui.gap(copy, 4);
-            ui.put(copy, ui.text("Загрузки, документы и вся общая память", 13, WHITE, false));
+            ui.put(copy, ui.text(host.getString(R.string.storage_description), 13, WHITE, false));
             ui.gap(offer, 6);
             ui.add(offer, ui.icon(R.drawable.ic_arrow, MINT), 18, 18);
             return;
         }
         LinearLayout title = ui.put(container, ui.row());
-        ui.add(title, ui.fitted("Общая память", 14, 19, WHITE, true), 0, 40, 1);
+        ui.add(
+                title,
+                ui.fitted(host.getString(R.string.storage_shared), 14, 19, WHITE, true),
+                0,
+                40,
+                1);
         ui.gap(title, 8);
-        TextView settings = ui.add(title, ui.single("Доступ", 13, MINT, true), WRAP, 40);
+        TextView settings =
+                ui.add(
+                        title,
+                        ui.single(host.getString(R.string.storage_access), 13, MINT, true),
+                        WRAP,
+                        40);
         ui.tap(settings, 0, 8, this::settings);
         if (drives.isEmpty()) {
             if (unavailable)
                 ui.put(
                         container,
-                        ui.button("Проверить накопители", SOFT, MINT, () -> refresh(true)));
-            else ui.put(container, ui.text("Ищем накопители…", 14, MUTED, false));
+                        ui.button(
+                                host.getString(R.string.storage_check_drives),
+                                SOFT,
+                                MINT,
+                                () -> refresh(true)));
+            else
+                ui.put(
+                        container,
+                        ui.text(host.getString(R.string.storage_finding_drives), 14, MUTED, false));
             return;
         }
         for (Drive drive : drives) {
             LocalStorage.Entry total = drive.total;
             String detail =
                     drive.failed
-                            ? "Не удалось прочитать. Повторить"
+                            ? host.getString(R.string.storage_retry)
                             : total == null
-                                    ? "Считаем размеры…"
-                                    : "Файлов "
-                                            + count(total.files)
-                                            + "  ·  Папок "
-                                            + count(total.folders);
+                                    ? host.getString(R.string.storage_calculating)
+                                    : FolderActivity.totals(host, total.files, total.folders);
             row(
                     R.drawable.ic_disk,
                     drive.volume.name,
@@ -203,7 +217,9 @@ final class StoragePanel implements AutoCloseable {
                 row(
                         R.drawable.ic_pin,
                         relative,
-                        missing ? "Недоступна · Открепить" : "Файлов " + count(entry.files),
+                        missing
+                                ? host.getString(R.string.storage_missing)
+                                : FolderActivity.fileCount(host, entry.files),
                         missing ? null : entry,
                         () -> {
                             if (missing) {
@@ -214,13 +230,7 @@ final class StoragePanel implements AutoCloseable {
             }
         }
         ui.gap(container, 8);
-        ui.put(
-                container,
-                ui.text(
-                        "Откройте накопитель и закрепите нужную папку значком булавки.",
-                        12,
-                        MUTED,
-                        false));
+        ui.put(container, ui.text(host.getString(R.string.storage_pin_hint), 12, MUTED, false));
     }
 
     private void row(
@@ -263,15 +273,9 @@ final class StoragePanel implements AutoCloseable {
         }
         LinearLayout panel = ui.col();
         Dialog dialog = host.panel(panel);
-        ui.put(panel, ui.text("Добавить папку", 21, WHITE, true));
+        ui.put(panel, ui.text(host.getString(R.string.storage_add_folder), 21, WHITE, true));
         ui.gap(panel, 12);
-        ui.put(
-                panel,
-                ui.text(
-                        "Откройте накопитель, перейдите в нужную папку и нажмите на булавку вверху, чтобы закрепить её на обзоре.",
-                        15,
-                        WHITE,
-                        false));
+        ui.put(panel, ui.text(host.getString(R.string.storage_add_hint), 15, WHITE, false));
         for (Drive drive : drives) {
             ui.gap(panel, 12);
             ui.put(
@@ -286,18 +290,12 @@ final class StoragePanel implements AutoCloseable {
                             }));
         }
         ui.gap(panel, 16);
-        ui.put(
-                panel,
-                ui.text(
-                        "Для других источников доступен системный выбор. В нём Android блокирует корень и «Загрузки».",
-                        14,
-                        MUTED,
-                        false));
+        ui.put(panel, ui.text(host.getString(R.string.storage_picker_hint), 14, MUTED, false));
         ui.gap(panel, 10);
         ui.put(
                 panel,
                 ui.button(
-                        "Системный выбор",
+                        host.getString(R.string.storage_picker),
                         SOFT,
                         WHITE,
                         () -> {
@@ -305,7 +303,7 @@ final class StoragePanel implements AutoCloseable {
                             picker();
                         }));
         ui.gap(panel, 6);
-        ui.put(panel, ui.button("Отмена", 0, MUTED, dialog::dismiss));
+        ui.put(panel, ui.button(host.getString(R.string.folder_cancel), 0, MUTED, dialog::dismiss));
         dialog.show();
     }
 
@@ -316,36 +314,18 @@ final class StoragePanel implements AutoCloseable {
     private void explain() {
         LinearLayout panel = ui.col();
         Dialog dialog = host.panel(panel);
-        ui.put(panel, ui.text("Доступ к папкам", 21, WHITE, true));
+        ui.put(panel, ui.text(host.getString(R.string.storage_folder_access), 21, WHITE, true));
         ui.gap(panel, 12);
-        ui.put(
-                panel,
-                ui.text(
-                        "Чтобы открыть «Загрузки» и корень накопителя, включите для Space Cleaner «Доступ ко всем файлам» в настройках Android.",
-                        15,
-                        WHITE,
-                        false));
+        ui.put(panel, ui.text(host.getString(R.string.storage_all_files_hint), 15, WHITE, false));
         ui.gap(panel, 10);
-        ui.put(
-                panel,
-                ui.text(
-                        "Разрешение даёт чтение и запись в общей памяти. Анализ выполняется на устройстве. Удаление требует подтверждения.",
-                        14,
-                        MUTED,
-                        false));
+        ui.put(panel, ui.text(host.getString(R.string.storage_grant_hint), 14, MUTED, false));
         ui.gap(panel, 10);
-        ui.put(
-                panel,
-                ui.text(
-                        "Без разрешения можно выбрать отдельную папку. Закрытые данные других приложений останутся недоступны в обоих режимах.",
-                        14,
-                        MUTED,
-                        false));
+        ui.put(panel, ui.text(host.getString(R.string.storage_limited_hint), 14, MUTED, false));
         ui.gap(panel, 18);
         ui.put(
                 panel,
                 ui.button(
-                        "Открыть настройки",
+                        host.getString(R.string.storage_open_settings),
                         MINT,
                         BG,
                         () -> {
@@ -356,7 +336,7 @@ final class StoragePanel implements AutoCloseable {
         ui.put(
                 panel,
                 ui.button(
-                        "Выбрать одну папку",
+                        host.getString(R.string.storage_choose_one),
                         SOFT,
                         WHITE,
                         () -> {
@@ -364,7 +344,7 @@ final class StoragePanel implements AutoCloseable {
                             picker();
                         }));
         ui.gap(panel, 6);
-        ui.put(panel, ui.button("Отмена", 0, MUTED, dialog::dismiss));
+        ui.put(panel, ui.button(host.getString(R.string.folder_cancel), 0, MUTED, dialog::dismiss));
         dialog.show();
     }
 
@@ -377,10 +357,9 @@ final class StoragePanel implements AutoCloseable {
         } catch (RuntimeException noAppScreen) {
             try {
                 host.startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-                host.report("Выберите Space Cleaner в списке приложений");
+                host.report(host.getString(R.string.storage_choose_app));
             } catch (RuntimeException unavailable) {
-                host.report(
-                        "В настройках Android найдите «Доступ ко всем файлам» и выберите Space Cleaner");
+                host.report(host.getString(R.string.storage_find_access));
             }
         }
     }

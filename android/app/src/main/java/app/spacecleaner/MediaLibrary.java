@@ -1,6 +1,5 @@
 package app.spacecleaner;
 
-import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Context;
 import android.database.Cursor;
@@ -56,14 +55,14 @@ public final class MediaLibrary {
         for (boolean video : new boolean[] {false, true}) {
             int start = all.size();
             try {
-                read(context.getContentResolver(), video, null, signal, all);
+                read(context, video, null, signal, all);
                 readable = true;
             } catch (SecurityException denied) {
                 // Access can be revoked while a cursor is still being consumed.
                 all.subList(start, all.size()).clear();
             }
         }
-        if (!readable) throw new IOException("Нет доступа к фото и видео.");
+        if (!readable) throw new IOException(context.getString(R.string.media_no_access));
         signal.throwIfCanceled();
         all.sort(
                 Comparator.comparingLong((MediaItem item) -> item.size)
@@ -77,7 +76,7 @@ public final class MediaLibrary {
     }
 
     private static void read(
-            ContentResolver resolver,
+            Context context,
             boolean video,
             String[] ids,
             CancellationSignal signal,
@@ -97,9 +96,15 @@ public final class MediaLibrary {
         Map<String, Uri> bases = new HashMap<>();
         Map<String, String> folders = new HashMap<>();
         try (Cursor rows =
-                resolver.query(
-                        collection(video), video ? VIDEO : IMAGE, selection, ids, null, signal)) {
-            if (rows == null) throw new IOException("Медиатека недоступна. Повторите попытку.");
+                context.getContentResolver()
+                        .query(
+                                collection(video),
+                                video ? VIDEO : IMAGE,
+                                selection,
+                                ids,
+                                null,
+                                signal)) {
+            if (rows == null) throw new IOException(context.getString(R.string.media_unavailable));
             while (rows.moveToNext()) {
                 signal.throwIfCanceled();
                 String volume = rows.getString(1);
@@ -145,8 +150,8 @@ public final class MediaLibrary {
     /** Check the live rows in small batches. Reject the entire request on any mismatch. */
     public static void validate(Context context, List<MediaItem> items, CancellationSignal signal)
             throws IOException {
-        if (items.isEmpty()) throw new IOException("Выберите фото или видео.");
-        String changed = "Состав медиатеки изменился. Обновите список и проверьте выбор.";
+        if (items.isEmpty()) throw new IOException(context.getString(R.string.media_choose_file));
+        String changed = context.getString(R.string.media_changed);
         Map<Uri, MediaItem> pending = new HashMap<>();
         for (MediaItem item : items) {
             if (item.uri == null || pending.put(item.uri, item) != null)
@@ -162,15 +167,14 @@ public final class MediaLibrary {
                     List<MediaItem> current = new ArrayList<>();
                     String[] batch =
                             ids.subList(i, Math.min(i + 200, ids.size())).toArray(new String[0]);
-                    read(context.getContentResolver(), video, batch, signal, current);
+                    read(context, video, batch, signal, current);
                     for (MediaItem item : current) {
                         if (!item.matches(pending.remove(item.uri))) throw new IOException(changed);
                     }
                 }
             }
         } catch (SecurityException denied) {
-            throw new IOException(
-                    "Доступ к выбранным файлам изменился. Проверьте разрешения.", denied);
+            throw new IOException(context.getString(R.string.media_access_changed), denied);
         }
         signal.throwIfCanceled();
         if (!pending.isEmpty()) throw new IOException(changed);

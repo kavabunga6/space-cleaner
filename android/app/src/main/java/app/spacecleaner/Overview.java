@@ -39,15 +39,21 @@ final class Overview {
                 ui.put(
                         content,
                         ui.button(
-                                "Частичный доступ  ·  Изменить", SOFT, ORANGE, host::permissions));
+                                host.getString(R.string.media_partial_access),
+                                SOFT,
+                                ORANGE,
+                                host::permissions));
             }
             ui.gap(content, 18);
-            heading("Медиатека", "В галерею", () -> host.gallery(0));
+            heading(
+                    host.getString(R.string.media_library),
+                    host.getString(R.string.media_open_gallery),
+                    () -> host.gallery(0));
             ui.gap(content, 9);
             LinearLayout first = ui.put(content, ui.row());
             tile(
                     first,
-                    "Видео",
+                    host.getString(R.string.media_videos),
                     R.drawable.ic_video,
                     PURPLE,
                     bytes(stats.videoBytes),
@@ -56,7 +62,7 @@ final class Overview {
             ui.gap(first, 10);
             tile(
                     first,
-                    "Фото",
+                    host.getString(R.string.media_photos),
                     R.drawable.ic_photo,
                     MINT,
                     bytes(stats.photoBytes),
@@ -66,7 +72,7 @@ final class Overview {
             LinearLayout second = ui.put(content, ui.row());
             tile(
                     second,
-                    "Скриншоты",
+                    host.getString(R.string.media_screenshots),
                     R.drawable.ic_screens,
                     BLUE,
                     bytes(stats.screenshotBytes),
@@ -75,16 +81,21 @@ final class Overview {
             ui.gap(second, 10);
             tile(
                     second,
-                    "Дубликаты",
+                    host.getString(R.string.media_duplicates),
                     R.drawable.ic_copy,
                     ORANGE,
-                    host.copies == null ? "Найти" : bytes(host.copies.extraBytes),
+                    host.copies == null
+                            ? host.getString(R.string.media_find_duplicates)
+                            : bytes(host.copies.extraBytes),
                     "",
                     host::duplicates);
             if (!stats.albums.isEmpty()) mediaFolders();
             if (!host.media.isEmpty()) {
                 ui.gap(content, 16);
-                heading("Самые крупные", "Смотреть все", () -> host.gallery(0));
+                heading(
+                        host.getString(R.string.media_largest),
+                        host.getString(R.string.media_see_all),
+                        () -> host.gallery(0));
                 ui.gap(content, 6);
                 LinearLayout top = ui.put(content, ui.row());
                 for (int i = 0; i < 3; i++) {
@@ -104,7 +115,14 @@ final class Overview {
                     host.thumbs.show(image, m, ui.dp(140));
                     boolean compact = host.getResources().getConfiguration().screenWidthDp < 360;
                     TextView label =
-                            ui.fitted((m.video ? "▶ " : "") + bytes(m.size), 9, 12, WHITE, true);
+                            ui.fitted(
+                                    m.video
+                                            ? host.getString(R.string.video_duration, bytes(m.size))
+                                            : bytes(m.size),
+                                    9,
+                                    12,
+                                    WHITE,
+                                    true);
                     label.setBackground(ui.shape(0xb90a0d11, 7));
                     ui.pad(label, compact ? 4 : 6, 3);
                     LibraryAdapter.frame(
@@ -125,14 +143,14 @@ final class Overview {
         ui.gap(folder, 13);
         LinearLayout desc = ui.add(folder, ui.col(), 0, WRAP, 1);
         boolean manager = LocalStorage.allowed();
-        ui.put(desc, ui.text("Добавить папку", 16, WHITE, true));
+        ui.put(desc, ui.text(host.getString(R.string.screen_add_folder), 16, WHITE, true));
         ui.gap(desc, 4);
         ui.put(
                 desc,
                 ui.text(
                         manager
-                                ? "Закрепить на обзоре или подключить другой источник"
-                                : "Откройте общую память или выберите отдельный каталог",
+                                ? host.getString(R.string.screen_pin_folder)
+                                : host.getString(R.string.screen_choose_folder),
                         12,
                         MUTED,
                         false));
@@ -142,7 +160,10 @@ final class Overview {
 
     private void mediaFolders() {
         ui.gap(content, 16);
-        heading("Папки с медиа", "Все альбомы", host::albums);
+        heading(
+                host.getString(R.string.media_folders),
+                host.getString(R.string.media_all_albums),
+                host::albums);
         ui.gap(content, 6);
         LinearLayout box = ui.put(content, ui.col());
         box.setBackground(ui.shape(PANEL, 17));
@@ -224,7 +245,12 @@ final class Overview {
         LinearLayout heading = ui.put(panel, ui.row());
         ui.add(heading, ui.icon(R.drawable.ic_disk, MUTED), 20, 20);
         ui.gap(heading, 8);
-        ui.add(heading, ui.single("Память устройства", 16, WHITE, true), 0, WRAP, 1);
+        ui.add(
+                heading,
+                ui.single(host.getString(R.string.screen_device_storage), 16, WHITE, true),
+                0,
+                WRAP,
+                1);
         ui.gap(panel, 18);
         LinearLayout line = ui.put(panel, ui.row());
         int side = host.getResources().getConfiguration().screenWidthDp < 360 ? 94 : 121;
@@ -234,24 +260,44 @@ final class Overview {
         center.setGravity(Gravity.CENTER);
         ui.add(
                 center,
-                ui.text(Math.round(100.0 * used / Math.max(1, total)) + "%", 24, WHITE, true),
+                ui.text(
+                        host.getString(
+                                R.string.screen_percent,
+                                Math.round(100.0 * used / Math.max(1, total))),
+                        24,
+                        WHITE,
+                        true),
                 WRAP,
                 WRAP);
-        ui.add(center, ui.text("занято", 12, MUTED, false), WRAP, WRAP);
+        ui.add(
+                center,
+                ui.text(host.getString(R.string.screen_used_lower), 12, MUTED, false),
+                WRAP,
+                WRAP);
         circle.addView(center, new FrameLayout.LayoutParams(MATCH, MATCH));
         ui.gap(line, side < 100 ? 10 : 18);
         LinearLayout legend = ui.add(line, ui.col(), 0, WRAP, 1);
         if (stats != null) {
-            label(legend, PURPLE, "Видео", videos);
-            label(legend, MINT, "Фото", photos);
-            label(legend, 0xff77869e, "Остальное", Math.max(0, used - photos - videos));
-        } else label(legend, 0xff77869e, "Занято", used);
-        label(legend, 0xff485161, "Свободно", free);
+            label(legend, PURPLE, host.getString(R.string.media_videos), videos);
+            label(legend, MINT, host.getString(R.string.media_photos), photos);
+            label(
+                    legend,
+                    0xff77869e,
+                    host.getString(R.string.screen_other),
+                    Math.max(0, used - photos - videos));
+        } else label(legend, 0xff77869e, host.getString(R.string.screen_used), used);
+        label(legend, 0xff485161, host.getString(R.string.screen_free), free);
         ui.gap(panel, 15);
         View divider = ui.add(panel, new View(host), MATCH, 1);
         divider.setBackgroundColor(LINE);
         ui.gap(panel, 12);
-        ui.put(panel, ui.text("Занято " + bytes(used) + " из " + bytes(total), 13, MUTED, false));
+        ui.put(
+                panel,
+                ui.text(
+                        host.getString(R.string.screen_usage, bytes(used), bytes(total)),
+                        13,
+                        MUTED,
+                        false));
     }
 
     private void label(LinearLayout parent, int color, String name, long value) {

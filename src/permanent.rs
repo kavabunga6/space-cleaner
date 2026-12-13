@@ -8,7 +8,12 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const CHANGED: &str = "Содержимое изменилось. Повторите анализ.";
+fn contents_changed() -> &'static str {
+    tr!(
+        "Содержимое изменилось. Повторите анализ.",
+        "The contents changed. Scan again."
+    )
+}
 
 // A parent always precedes its children. The reverse order removes children
 // first without recursion, including for very deep directory hierarchies.
@@ -37,7 +42,12 @@ fn unchanged(path: &Path, expected: &fs::Metadata) -> Result<(), String> {
         || current.len() != expected.len()
         || current.modified().ok() != expected.modified().ok()
     {
-        return Err(format!("«{}» — {CHANGED}", path.display()));
+        return Err(tr_format!(
+            "«{}» — {}",
+            "“{}” — {}",
+            path.display(),
+            contents_changed()
+        ));
     }
     Ok(())
 }
@@ -62,8 +72,9 @@ fn allowed(path: &Path, meta: &fs::Metadata, root: &fs::Metadata) -> Result<(), 
         || meta.permissions().readonly()
         || path.to_str().is_none_or(recycle::blocked)
     {
-        return Err(format!(
+        return Err(tr_format!(
             "Объект защищён, недоступен или является ссылкой — {}",
+            "This item is protected, unavailable or a link — {}",
             path.display()
         ));
     }
@@ -91,13 +102,18 @@ pub fn prepare(
         let (parent, meta) = &nodes[cursor];
         cursor += 1;
         if meta.is_file() {
-            bytes = bytes.checked_add(meta.len()).ok_or(CHANGED)?;
+            bytes = bytes.checked_add(meta.len()).ok_or(contents_changed())?;
             files += 1;
             continue;
         }
         unchanged(parent, meta)?;
-        let children = fs::read_dir(parent)
-            .map_err(|e| format!("Не удалось прочитать «{}» — {e}", parent.display()))?;
+        let children = fs::read_dir(parent).map_err(|e| {
+            tr_format!(
+                "Не удалось прочитать «{}» — {e}",
+                "Could not read “{}” — {e}",
+                parent.display()
+            )
+        })?;
         for item in children {
             let item = item.map_err(|e| e.to_string())?;
             let path = item.path();
@@ -107,13 +123,23 @@ pub fn prepare(
                 fs::symlink_metadata(&path).map_err(|e| format!("«{}» — {e}", path.display()))?;
             allowed(&path, &child, expected)?;
             if !indexed(&path, &child) {
-                return Err(format!("«{}» — {CHANGED}", path.display()));
+                return Err(tr_format!(
+                    "«{}» — {}",
+                    "“{}” — {}",
+                    path.display(),
+                    contents_changed()
+                ));
             }
             nodes.push((path, child));
         }
     }
     if (files, bytes) != (indexed_files, indexed_size) {
-        return Err(format!("«{}» — {CHANGED}", path.display()));
+        return Err(tr_format!(
+            "«{}» — {}",
+            "“{}” — {}",
+            path.display(),
+            contents_changed()
+        ));
     }
     Ok(Prepared { nodes })
 }
@@ -131,7 +157,10 @@ fn remove_plan(plan: &Prepared) -> Result<(), String> {
             let partial = if removed == 0 {
                 String::new()
             } else {
-                format!(" Уже удалено вложенных объектов — {removed}. Обновите папку.")
+                tr_format!(
+                    " Уже удалено вложенных объектов — {removed}. Обновите папку.",
+                    " Items already deleted from this folder — {removed}. Refresh the folder."
+                )
             };
             return Err(format!("«{}» — {e}.{partial}", path.display()));
         }
@@ -175,7 +204,7 @@ fn remove_checked(path: &Path, expected: &fs::Metadata) -> io::Result<()> {
             && (current.last_write_time() != expected.last_write_time()
                 || current.len() != expected.len()))
     {
-        return Err(io::Error::other(CHANGED));
+        return Err(io::Error::other(contents_changed()));
     }
 
     let handle = file.as_raw_handle();
@@ -195,7 +224,7 @@ fn remove_checked(path: &Path, expected: &fs::Metadata) -> io::Result<()> {
         .zip(path.to_str())
         .is_some_and(|(real, shown)| real.eq_ignore_ascii_case(shown))
     {
-        return Err(io::Error::other(CHANGED));
+        return Err(io::Error::other(contents_changed()));
     }
     // Nonrecursive disposition on this exact handle. The filesystem refuses
     // a nonempty directory. No ignore-read-only disposition flag.
@@ -225,7 +254,7 @@ fn remove_checked(path: &Path, expected: &fs::Metadata) -> io::Result<()> {
         },
         path::Component,
     };
-    let changed = || io::Error::other(CHANGED);
+    let changed = || io::Error::other(contents_changed());
     let parent = path.parent().ok_or_else(changed)?;
     let name = CString::new(path.file_name().ok_or_else(changed)?.as_bytes())?;
     let mut directory: Option<OwnedFd> = None;
@@ -302,7 +331,7 @@ fn remove_checked(path: &Path, expected: &fs::Metadata) -> io::Result<()> {
 /// Report progress per selected item, not per descendant.
 pub fn delete(plans: &[Prepared], done: &AtomicU64) -> Result<(), String> {
     if plans.is_empty() {
-        return Err("Выберите хотя бы один объект.".into());
+        return Err(tr!("Выберите хотя бы один объект.", "Select at least one item.").into());
     }
     let mut failures = 0;
     let mut messages = Vec::new();
@@ -316,8 +345,9 @@ pub fn delete(plans: &[Prepared], done: &AtomicU64) -> Result<(), String> {
         done.fetch_add(1, Ordering::Relaxed);
     }
     if failures > 0 {
-        return Err(format!(
+        return Err(tr_format!(
             "Удалено {} из {}. Ошибок — {failures}.\n{}",
+            "Deleted {} of {}. Errors — {failures}.\n{}",
             plans.len() - failures,
             plans.len(),
             messages.join("\n")

@@ -21,15 +21,25 @@ import androidx.recyclerview.widget.*;
 import java.util.*;
 import java.util.concurrent.*;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends LocalizedActivity {
     private static final int HOME = 0, GALLERY = 1, ALBUMS = 2, APPS = 3, DUPLICATES = 4;
     private static final int PERMISSION = 10, TRASH = 11, PERMANENT = 12;
     private static final String ASKED_MEDIA = "asked_media";
-    private static final String[] TABS = {"Обзор", "Галерея", "Альбомы", "Приложения"};
+    private static final int[] TABS = {
+        R.string.screen_overview,
+        R.string.screen_gallery,
+        R.string.screen_albums,
+        R.string.screen_apps
+    };
     private static final int[] ICONS = {
         R.drawable.ic_overview, R.drawable.ic_photo, R.drawable.ic_album, R.drawable.ic_apps
     };
-    private static final String[] KINDS = {"Все", "Видео", "Фото", "Скриншоты"};
+    private static final int[] KINDS = {
+        R.string.screen_all,
+        R.string.media_videos,
+        R.string.media_photos,
+        R.string.media_screenshots
+    };
     private final ExecutorService worker = Executors.newFixedThreadPool(2);
     private final Handler main = new Handler(Looper.getMainLooper());
     private CancellationSignal scan, hashes, validation;
@@ -261,20 +271,17 @@ public final class MainActivity extends Activity {
         LinearLayout p = ui.put(parent, ui.col());
         p.setBackground(ui.shape(PANEL, 18));
         ui.pad(p, 18, 18);
-        ui.put(p, ui.text("Фото и видео", 20, WHITE, true));
+        ui.put(p, ui.text(getString(R.string.media_access_title), 20, WHITE, true));
         ui.gap(p, 9);
-        ui.put(
-                p,
-                ui.text(
-                        "Откройте доступ к медиатеке, чтобы найти тяжёлые видео, скриншоты и копии. Анализ выполняется на устройстве.",
-                        15,
-                        MUTED,
-                        false));
+        ui.put(p, ui.text(getString(R.string.media_access_info), 15, MUTED, false));
         ui.gap(p, 18);
         ui.put(
                 p,
                 ui.button(
-                        permissionDenied ? "Настроить доступ" : "Выбрать фото и видео",
+                        getString(
+                                permissionDenied
+                                        ? R.string.media_manage_access
+                                        : R.string.media_choose_access),
                         MINT,
                         BG,
                         this::permissions));
@@ -289,7 +296,7 @@ public final class MainActivity extends Activity {
         ui.pad(l, 16, 22);
         ui.add(l, new ProgressBar(this), 24, 24);
         ui.gap(l, 14);
-        ui.put(l, ui.text("Читаем медиатеку…", 15, MUTED, false));
+        ui.put(l, ui.text(getString(R.string.media_loading), 15, MUTED, false));
     }
 
     private void refresh(boolean manual) {
@@ -351,12 +358,12 @@ public final class MainActivity extends Activity {
                                         chosen.clear();
                                         if (screen == DUPLICATES) {
                                             screen = HOME;
-                                            report("Медиатека изменилась. Повторите поиск копий.");
+                                            report(getString(R.string.media_scan_again));
                                         }
                                     }
                                     if (screen != APPS && (changed || manual || screen == HOME))
                                         render();
-                                    if (manual) report("Медиатека обновлена");
+                                    if (manual) report(getString(R.string.media_updated));
                                 });
                     } catch (Exception e) {
                         main.post(
@@ -364,7 +371,7 @@ public final class MainActivity extends Activity {
                                     if (signal != scan || signal.isCanceled() || isDestroyed())
                                         return;
                                     scan = null;
-                                    problem = "Не удалось обновить медиатеку. Проверьте доступ.";
+                                    problem = getString(R.string.media_refresh_error);
                                     if (screen != APPS) {
                                         if (stats == null) render();
                                         else report(problem);
@@ -451,8 +458,14 @@ public final class MainActivity extends Activity {
         nav.removeAllViews();
         ui.pad(header, 11, compact ? 0 : 7);
         boolean sub = albumPath != null || screen == DUPLICATES;
-        if (sub) ui.add(header, ui.action(R.drawable.ic_back, "Назад", this::back), 44, 44);
-        else if (screen == HOME) {
+        if (sub)
+            ui.add(
+                    header,
+                    ui.action(R.drawable.ic_back, getString(R.string.screen_back), this::back),
+                    44,
+                    44);
+        else if (screen == HOME
+                && (access() == 0 || getResources().getConfiguration().screenWidthDp >= 360)) {
             ImageView logo = ui.add(header, new ImageView(this), 39, 39);
             logo.setImageResource(R.drawable.launcher);
             logo.setBackground(ui.shape(PANEL, 11));
@@ -461,32 +474,36 @@ public final class MainActivity extends Activity {
         } else ui.gap(header, 7);
         String title =
                 screen == HOME
-                        ? "Space Cleaner"
+                        ? getString(R.string.screen_app_name)
                         : screen == DUPLICATES
-                                ? "Дубликаты"
+                                ? getString(R.string.media_duplicates)
                                 : albumPath != null
                                         ? albumPath.substring(albumPath.lastIndexOf('/') + 1)
-                                        : TABS[screen];
+                                        : getString(TABS[screen]);
         ui.add(header, ui.fitted(title, 16, 22, WHITE, true), 0, 46, 1);
+        if (screen == HOME) ui.add(header, Language.button(this), 42, 44);
         if (screen != APPS && screen != DUPLICATES && access() != 0)
             ui.add(
                     header,
                     ui.action(
                             R.drawable.ic_search,
-                            "Найти",
+                            getString(R.string.screen_search),
                             () -> {
                                 if (screen == HOME) gallery(0);
                                 if (search != null)
                                     showSearch(search.getVisibility() != View.VISIBLE);
                             }),
                     46,
-                    46);
+                    44);
         if (screen != DUPLICATES)
             ui.add(
                     header,
-                    ui.action(R.drawable.ic_refresh, "Обновить", () -> refresh(true)),
+                    ui.action(
+                            R.drawable.ic_refresh,
+                            getString(R.string.screen_refresh),
+                            () -> refresh(true)),
                     46,
-                    46);
+                    44);
         nav.setBackgroundColor(0xff14191f);
         ui.pad(nav, 4, compact ? 3 : 6);
         for (int i = 0; i < TABS.length; i++) {
@@ -508,7 +525,7 @@ public final class MainActivity extends Activity {
             TextView label =
                     ui.add(
                             button,
-                            ui.fitted(TABS[i], 9, 11, color, selected),
+                            ui.fitted(getString(TABS[i]), 9, 11, color, selected),
                             compact ? WRAP : MATCH,
                             18);
             label.setGravity(Gravity.CENTER);
@@ -547,7 +564,7 @@ public final class MainActivity extends Activity {
             search.setHintTextColor(MUTED);
             search.setTextSize(15);
             ui.pad(search, 15, 0);
-            search.setHint(screen == ALBUMS ? "Поиск альбома" : "Имя файла или папки");
+            search.setHint(screen == ALBUMS ? R.string.media_find_album : R.string.media_find_file);
             search.setText(query);
             search.setVisibility(query.isEmpty() ? View.GONE : View.VISIBLE);
             search.addTextChangedListener(
@@ -566,7 +583,10 @@ public final class MainActivity extends Activity {
                 ui.put(
                         tools,
                         ui.button(
-                                "Частичный доступ  ·  Изменить", SOFT, ORANGE, this::permissions));
+                                getString(R.string.media_partial_access),
+                                SOFT,
+                                ORANGE,
+                                this::permissions));
             }
         }
         if (screen == GALLERY) {
@@ -579,7 +599,7 @@ public final class MainActivity extends Activity {
                 int category = i;
                 TextView chip =
                         ui.button(
-                                KINDS[i],
+                                getString(KINDS[i]),
                                 i == filter ? MINT : PANEL,
                                 i == filter ? BG : MUTED,
                                 () -> {
@@ -595,15 +615,24 @@ public final class MainActivity extends Activity {
             }
         }
         if (screen == DUPLICATES) {
-            ui.put(tools, ui.text("Лишние копии  ·  " + bytes(copies.extraBytes), 18, MINT, true));
+            ui.put(
+                    tools,
+                    ui.text(
+                            getString(R.string.media_extra_copies, bytes(copies.extraBytes)),
+                            18,
+                            MINT,
+                            true));
             if (!ui.compactHeight() || copies.skipped > 0) {
                 ui.gap(tools, 7);
                 ui.put(
                         tools,
                         ui.text(
-                                "В каждой группе совпадают размер и SHA-256. Первым идёт самый старый файл."
+                                getString(R.string.media_group_description)
                                         + (copies.skipped > 0
-                                                ? " Пропущено " + copies.skipped + "."
+                                                ? " "
+                                                        + getString(
+                                                                R.string.media_skipped,
+                                                                count(copies.skipped))
                                                 : ""),
                                 13,
                                 MUTED,
@@ -614,7 +643,7 @@ public final class MainActivity extends Activity {
                 ui.put(
                         tools,
                         ui.button(
-                                "Выбрать копии, оставив по одному",
+                                getString(R.string.media_select_duplicates),
                                 SOFT,
                                 MINT,
                                 () -> {
@@ -623,7 +652,7 @@ public final class MainActivity extends Activity {
                                     for (List<MediaItem> group : copies.groups)
                                         for (int i = 1; i < group.size(); i++) {
                                             if (chosen.size() >= 500) {
-                                                report("Выбраны первые 500 копий");
+                                                report(getString(R.string.media_first_duplicates));
                                                 updateSelection();
                                                 return;
                                             }
@@ -637,10 +666,10 @@ public final class MainActivity extends Activity {
         LinearLayout info = ui.add(tools, ui.row(), MATCH, ui.compactHeight() ? 38 : 48);
         tally = ui.add(info, ui.single("", 13, MUTED, false), 0, WRAP, 1);
         if (screen == GALLERY) {
-            String[] order = {"По размеру", "Сначала новые", "Сначала старые"};
+            int[] order = {R.string.media_by_size, R.string.media_newest, R.string.media_oldest};
             TextView orderBtn =
                     ui.button(
-                            order[sort],
+                            getString(order[sort]),
                             0,
                             MINT,
                             () -> {
@@ -675,10 +704,10 @@ public final class MainActivity extends Activity {
                             if (page == DUPLICATES) {
                                 for (List<MediaItem> g : groups.groups) {
                                     rows.add(
-                                            g.size()
-                                                    + " шт.  ·  "
-                                                    + bytes(g.get(0).size)
-                                                    + " каждая");
+                                            getString(
+                                                    R.string.media_duplicate_caption,
+                                                    count(g.size()),
+                                                    bytes(g.get(0).size)));
                                     rows.addAll(g);
                                 }
                             } else if (page == ALBUMS) {
@@ -715,13 +744,20 @@ public final class MainActivity extends Activity {
                             }
                             String label =
                                     page == DUPLICATES
-                                            ? "Групп  ·  " + groups.groups.size()
-                                            : count(rows.size()) + " шт.  ·  " + bytes(bytes);
+                                            ? getString(
+                                                    R.string.media_duplicate_count,
+                                                    count(groups.groups.size()))
+                                            : getResources()
+                                                    .getQuantityString(
+                                                            R.plurals.media_summary,
+                                                            rows.size(),
+                                                            count(rows.size()),
+                                                            bytes(bytes));
                             if (rows.isEmpty())
                                 rows.add(
                                         page == DUPLICATES
-                                                ? "Точных копий не найдено"
-                                                : "Нет подходящих файлов");
+                                                ? getString(R.string.media_no_duplicates)
+                                                : getString(R.string.media_no_matches));
                             main.post(
                                     () -> {
                                         if (request != generation || grid == null || isDestroyed())
@@ -796,7 +832,7 @@ public final class MainActivity extends Activity {
     private void hashScreen() {
         LinearLayout p = ui.put(body, ui.col());
         ui.pad(p, 20, 16);
-        TextView status = ui.put(p, ui.text("Сравниваем файлы…", 19, WHITE, true));
+        TextView status = ui.put(p, ui.text(getString(R.string.media_comparing), 19, WHITE, true));
         ui.gap(p, 15);
         ProgressBar bar =
                 ui.add(
@@ -806,15 +842,9 @@ public final class MainActivity extends Activity {
                         14);
         bar.setIndeterminate(true);
         ui.gap(p, 10);
-        ui.put(
-                p,
-                ui.text(
-                        "Сначала проверяем размер и начало файлов. Для возможных копий сравниваем SHA-256 целиком. Большие видео могут потребовать времени.",
-                        14,
-                        MUTED,
-                        false));
+        ui.put(p, ui.text(getString(R.string.media_comparison_info), 14, MUTED, false));
         ui.gap(p, 16);
-        ui.put(p, ui.button("Остановить", SOFT, WHITE, () -> go(HOME)));
+        ui.put(p, ui.button(getString(R.string.media_stop), SOFT, WHITE, () -> go(HOME)));
         CancellationSignal signal = hashes = new CancellationSignal();
         List<MediaItem> items = media;
         worker.execute(
@@ -839,7 +869,7 @@ public final class MainActivity extends Activity {
                                     if (signal != hashes || isDestroyed()) return;
                                     hashes = null;
                                     go(HOME);
-                                    report("Сравнение остановлено");
+                                    report(getString(R.string.media_stopped));
                                 });
                     }
                 });
@@ -849,7 +879,7 @@ public final class MainActivity extends Activity {
         if (validation != null) return;
         if (chosen.containsKey(item.uri)) chosen.remove(item.uri);
         else if (chosen.size() < 500) chosen.put(item.uri, item);
-        else report("Можно выбрать до 500 файлов");
+        else report(getString(R.string.media_selection_limit));
         updateSelection();
     }
 
@@ -866,7 +896,7 @@ public final class MainActivity extends Activity {
                 selection,
                 ui.action(
                         R.drawable.ic_close,
-                        "Снять выделение",
+                        getString(R.string.media_clear_selection),
                         () -> {
                             if (validation == null) {
                                 chosen.clear();
@@ -879,10 +909,23 @@ public final class MainActivity extends Activity {
         for (MediaItem m : chosen.values()) total += m.size;
         LinearLayout details = ui.add(selection, ui.col(), 0, WRAP, 1);
         ui.put(details, ui.single(bytes(total), 16, WHITE, true));
-        ui.put(details, ui.single("Выбрано " + chosen.size(), 12, MUTED, false));
+        ui.put(
+                details,
+                ui.single(
+                        getString(R.string.media_selected, count(chosen.size())),
+                        12,
+                        MUTED,
+                        false));
         ui.add(
                 selection,
-                ui.button(validation == null ? "Очистить…" : "Проверка…", MINT, BG, this::review),
+                ui.button(
+                        getString(
+                                validation == null
+                                        ? R.string.media_cleanup
+                                        : R.string.media_checking),
+                        MINT,
+                        BG,
+                        this::review),
                 WRAP,
                 46);
         ui.gap(selection, 9);
@@ -940,7 +983,7 @@ public final class MainActivity extends Activity {
         ui.add(
                 actions,
                 ui.button(
-                        item.video ? "Смотреть" : "Открыть",
+                        getString(item.video ? R.string.media_watch : R.string.media_open),
                         SOFT,
                         WHITE,
                         () -> {
@@ -952,7 +995,7 @@ public final class MainActivity extends Activity {
                                 startActivity(open);
                                 d.dismiss();
                             } catch (RuntimeException e) {
-                                report("Нет приложения для просмотра");
+                                report(getString(R.string.media_no_viewer));
                             }
                         }),
                 0,
@@ -962,7 +1005,7 @@ public final class MainActivity extends Activity {
         ui.add(
                 actions,
                 ui.button(
-                        "Выбрать",
+                        getString(R.string.media_select),
                         MINT,
                         BG,
                         () -> {
@@ -982,7 +1025,7 @@ public final class MainActivity extends Activity {
         if (screen == DUPLICATES && copies != null) {
             for (List<MediaItem> group : copies.groups) {
                 if (group.stream().allMatch(m -> chosen.containsKey(m.uri))) {
-                    report("Оставьте хотя бы один файл в каждой группе");
+                    report(getString(R.string.media_keep_original));
                     return;
                 }
             }
@@ -991,9 +1034,15 @@ public final class MainActivity extends Activity {
         Dialog d = panel(p);
         long total = 0;
         for (MediaItem m : items) total += m.size;
-        ui.put(p, ui.text("Очистка  ·  " + bytes(total), 21, WHITE, true));
+        ui.put(p, ui.text(getString(R.string.media_cleanup_size, bytes(total)), 21, WHITE, true));
         ui.gap(p, 6);
-        ui.put(p, ui.text("Выбрано файлов  ·  " + items.size(), 14, MUTED, false));
+        ui.put(
+                p,
+                ui.text(
+                        getString(R.string.media_cleanup_count, count(items.size())),
+                        14,
+                        MUTED,
+                        false));
         ui.gap(p, 14);
         ListView list = ui.add(p, new ListView(this), MATCH, Math.min(190, items.size() * 58));
         list.setAdapter(
@@ -1023,18 +1072,12 @@ public final class MainActivity extends Activity {
                 });
         list.setNestedScrollingEnabled(true);
         ui.gap(p, 12);
-        ui.put(
-                p,
-                ui.text(
-                        "Android запросит подтверждение. После перемещения в корзину место освободится при её очистке.",
-                        14,
-                        MUTED,
-                        false));
+        ui.put(p, ui.text(getString(R.string.media_trash_info), 14, MUTED, false));
         ui.gap(p, 14);
         ui.put(
                 p,
                 ui.button(
-                        "В корзину",
+                        getString(R.string.media_trash),
                         MINT,
                         BG,
                         () -> {
@@ -1045,7 +1088,7 @@ public final class MainActivity extends Activity {
         ui.put(
                 p,
                 ui.button(
-                        "Удалить навсегда",
+                        getString(R.string.media_delete_permanently),
                         0xff41232d,
                         RED,
                         () -> {
@@ -1053,7 +1096,7 @@ public final class MainActivity extends Activity {
                             submit(items, true);
                         }));
         ui.gap(p, 5);
-        ui.put(p, ui.button("Отмена", 0, MUTED, d::dismiss));
+        ui.put(p, ui.button(getString(R.string.screen_cancel), 0, MUTED, d::dismiss));
         d.show();
     }
 
@@ -1096,7 +1139,7 @@ public final class MainActivity extends Activity {
                                     validation = null;
                                     updateSelection();
                                     if (!resumed || isFinishing()) {
-                                        report("Вернитесь в приложение и повторите действие");
+                                        report(getString(R.string.media_retry));
                                         return;
                                     }
                                     try {
@@ -1108,7 +1151,7 @@ public final class MainActivity extends Activity {
                                                 0,
                                                 0);
                                     } catch (Exception e) {
-                                        report("Не удалось открыть подтверждение Android");
+                                        report(getString(R.string.media_confirmation_failed));
                                     }
                                 });
                     } catch (Exception e) {
@@ -1117,8 +1160,7 @@ public final class MainActivity extends Activity {
                                     if (signal != validation || isDestroyed()) return;
                                     validation = null;
                                     updateSelection();
-                                    report(
-                                            "Не удалось проверить файлы или запросить действие. Обновите список.");
+                                    report(getString(R.string.media_validation_failed));
                                     refresh(true);
                                 });
                     }
@@ -1135,8 +1177,12 @@ public final class MainActivity extends Activity {
                 storagePanel.invalidate();
                 if (screen == DUPLICATES) go(HOME);
                 updateSelection();
-                report(request == TRASH ? "Перемещено в корзину" : "Файлы удалены");
-            } else report("Действие отменено");
+                report(
+                        getString(
+                                request == TRASH
+                                        ? R.string.media_trashed
+                                        : R.string.media_deleted));
+            } else report(getString(R.string.media_cancelled));
         }
     }
 }

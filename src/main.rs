@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[macro_use]
+mod i18n;
 mod permanent;
 #[cfg_attr(unix, path = "platform_unix.rs")]
 mod platform;
@@ -52,14 +54,30 @@ struct Request {
 }
 
 fn main() {
+    i18n::Language::startup().with(launch);
+}
+
+fn launch() {
     if let Err(e) = run() {
         #[cfg(windows)]
-        let hint = "Проверьте установку Microsoft Edge WebView2 Runtime.";
+        let hint = tr!(
+            "Проверьте установку Microsoft Edge WebView2 Runtime.",
+            "Check that Microsoft Edge WebView2 Runtime is installed."
+        );
         #[cfg(target_os = "linux")]
-        let hint = "Проверьте графическую сессию, GTK 3 и WebKitGTK 4.1.";
+        let hint = tr!(
+            "Проверьте графическую сессию, GTK 3 и WebKitGTK 4.1.",
+            "Check your desktop session and make sure GTK 3 and WebKitGTK 4.1 are installed."
+        );
         #[cfg(target_os = "macos")]
-        let hint = "Не удалось создать окно WebKit.";
-        platform::alert(&format!("Не удалось открыть приложение. {hint}\n\n{e}"));
+        let hint = tr!(
+            "Не удалось создать окно WebKit.",
+            "Could not create the WebKit window."
+        );
+        platform::alert(&tr_format!(
+            "Не удалось открыть приложение. {hint}\n\n{e}",
+            "Could not open Space Cleaner. {hint}\n\n{e}"
+        ));
     }
 }
 
@@ -102,6 +120,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let html = include_str!("../ui/index.html")
         .replace("/* STYLE */", include_str!("../ui/style.css"))
         .replace("<!-- LOGO -->", include_str!("../ui/mark.svg"))
+        .replace("/* I18N */", include_str!("../ui/i18n.js"))
         .replace("/* APP */", include_str!("../ui/app.js"))
         .replace("/* SYSTEM */", system_ui);
     // NavigateToString reports a data URL on some WebView2 releases. Allow
@@ -141,9 +160,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let webview = {
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
-        let vbox = window
-            .default_vbox()
-            .ok_or("Не удалось создать контейнер GTK.")?;
+        let vbox = window.default_vbox().ok_or(tr!(
+            "Не удалось создать контейнер GTK.",
+            "Could not create the GTK container."
+        ))?;
         builder.build_gtk(vbox)?
     };
     #[cfg(windows)]

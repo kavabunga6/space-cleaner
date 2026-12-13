@@ -146,10 +146,12 @@ final class LibraryAdapter extends RecyclerView.Adapter<LibraryAdapter.Cell> {
             h.heading.setText(a.name);
             h.amount.setText(bytes(a.bytes));
             h.sub.setText(
-                    host.getString(
-                            R.string.album_summary,
-                            count(a.items.size()),
-                            host.location(a.items.get(0))));
+                    host.getResources()
+                            .getQuantityString(
+                                    R.plurals.media_summary,
+                                    a.items.size(),
+                                    count(a.items.size()),
+                                    host.location(a.items.get(0))));
             h.bar.setScaleX(Math.max(.007f, (float) a.bytes / Math.max(1, total)));
             host.thumbs.show(h.image, a.items.get(0), ui.dp(120));
             ui.tap(h.itemView, 0, 12, () -> host.openAlbum(a));
@@ -159,7 +161,8 @@ final class LibraryAdapter extends RecyclerView.Adapter<LibraryAdapter.Cell> {
             h.sub.setVisibility(m.video ? View.VISIBLE : View.GONE);
             if (m.video)
                 h.sub.setText(host.getString(R.string.video_duration, duration(m.duration)));
-            h.itemView.setContentDescription(m.name + ", " + bytes(m.size));
+            h.itemView.setContentDescription(
+                    host.getString(R.string.media_item_description, m.name, bytes(m.size)));
             bindSelection(h, m);
             h.check.setOnClickListener(v -> host.toggle(m));
             h.itemView.setOnClickListener(
@@ -179,7 +182,10 @@ final class LibraryAdapter extends RecyclerView.Adapter<LibraryAdapter.Cell> {
         boolean picked = host.chosen.containsKey(m.uri);
         h.image.setAlpha(picked ? .60f : 1f);
         h.check.setImageResource(picked ? R.drawable.ic_tick : 0);
-        h.check.setContentDescription((picked ? "Снять выбор " : "Выбрать ") + m.name);
+        h.check.setContentDescription(
+                host.getString(
+                        picked ? R.string.media_item_deselect : R.string.media_item_select,
+                        m.name));
         GradientDrawable mark = ui.shape(picked ? MINT : 0x45000000, 16);
         if (!picked) mark.setStroke(ui.dp(2), 0xe6ffffff);
         h.check.setBackground(new android.graphics.drawable.InsetDrawable(mark, ui.dp(10)));

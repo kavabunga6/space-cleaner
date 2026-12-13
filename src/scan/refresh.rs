@@ -1,4 +1,4 @@
-use super::{Directory, Index, Path, Summary, FOLDER, TOO_LARGE};
+use super::{too_large, Directory, Index, Path, Summary, FOLDER};
 
 const REMOVED: u32 = u32::MAX;
 
@@ -27,7 +27,11 @@ impl Index {
             .is_some_and(|e| e.kind >= FOLDER)
             && fresh.path(0) == self.path(id);
         if !valid {
-            return Err("Папка не соответствует результатам анализа.".into());
+            return Err(tr!(
+                "Папка не соответствует результатам анализа.",
+                "The folder no longer matches the scan results."
+            )
+            .into());
         }
         if id == 0 {
             *self = fresh;
@@ -35,7 +39,11 @@ impl Index {
         }
         #[cfg(unix)]
         if self.device != fresh.device {
-            return Err("Папка теперь находится на другом томе.".into());
+            return Err(tr!(
+                "Папка теперь находится на другом томе.",
+                "The folder is now on a different volume."
+            )
+            .into());
         }
         self.compact(&[], Some((id, fresh)))
     }
@@ -49,7 +57,7 @@ impl Index {
             .iter()
             .any(|&id| id == 0 || id as usize >= self.entries.len())
         {
-            return Err("Недопустимый объект анализа.".into());
+            return Err(tr!("Недопустимый объект анализа.", "Invalid scan item.").into());
         }
         self.compact(ids, None)
     }
@@ -87,7 +95,7 @@ impl Index {
             if retained_bytes + incoming_bytes > u32::MAX as usize
                 || kept as usize + fresh.entries.len() > FOLDER as usize
             {
-                return Err(TOO_LARGE.into());
+                return Err(too_large().into());
             }
         }
 

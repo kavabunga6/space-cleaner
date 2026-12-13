@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="#installation">Installation</a> ·
+  <a href="#interface-language">Language</a> ·
   <a href="#overview">Overview</a> ·
   <a href="#cleanup">Cleanup</a> ·
   <a href="#windows-tools">Windows tools</a> ·
@@ -20,11 +21,9 @@
 
 Space Cleaner shows which folders take up the most space. Expand a folder in the tree or click a segment on the disk map to find large files and review them before deleting anything. Scanning and search run locally. The index stays in memory until you start a new scan or close the window.
 
-The app currently has a **Russian interface**. This guide includes the Russian labels for key controls so you can find them on screen.
+![Disk usage tree with an expanded folder, file sizes, and a radial disk map](docs/screenshots/en/analysis.png)
 
-![Disk usage tree with an expanded folder, file sizes, and a radial disk map](docs/screenshots/analysis.png)
-
-*All screenshots use sample data. The file sizes and scan times are illustrative.*
+*The screenshots show the English interface with sample data. The file sizes and scan times are illustrative.*
 
 ## Installation
 
@@ -43,9 +42,16 @@ Choose a file under **Releases → Assets**. The accompanying `SHA256SUMS.txt` l
 
 > GitHub Actions signs Android Debug APKs with temporary test keys. Android blocks in-place updates when the signatures differ. Uninstalling the previous app to install another build resets app settings and saved permissions.
 
+## Interface language
+
+Space Cleaner follows your system language by default. It supports English and Russian and uses English if neither language is available. The app remembers your choice.
+
+- **Windows, macOS and Linux** — open **Settings → Language** and choose **System default**, **English** or **Русский**.
+- **Android** — on **Overview**, tap the globe to the left of the search icon. On Android 13 and later, you can also change the [app language in Android settings](android/README.en.md#interface-language).
+
 ## Overview
 
-By default, Space Cleaner scans the system drive on Windows and your home folder on macOS and Linux. You can turn off startup scans and animations in **Settings (Настройки)**.
+By default, Space Cleaner scans the system drive on Windows and your home folder on macOS and Linux. You can turn off startup scans and animations in **Settings**.
 
 | Task | How to do it |
 | --- | --- |
@@ -53,25 +59,25 @@ By default, Space Cleaner scans the system drive on Windows and your home folder
 | Explore a folder | Click the arrow to expand the folder in place. Click its name to open it. |
 | Read the disk map | Each arc shows an item's share of the total. Each ring moving outward shows one more level of the folder tree. Click the center to go up one level. |
 | Find a file | Press **Ctrl + F** or **⌘ + F** and type part of a name or path. Search covers the entire index. You can filter by file type, age, or size. |
-| Rescan the current folder | Click **Refresh (Обновить)** or press **F5**, **Ctrl + R**, or **⌘ + R**. Space Cleaner rescans the current folder and its contents, then updates the totals for its parent folders. |
-| Rescan another folder | Choose **… → Refresh folder (Обновить папку)** on that folder's row. Refreshing the scan root rescans everything under it. |
+| Rescan the current folder | Click **Refresh** or press **F5**, **Ctrl + R**, or **⌘ + R**. Space Cleaner rescans the current folder and its contents, then updates the totals for its parent folders. |
+| Rescan another folder | Choose **… → Refresh folder** on that folder's row. Refreshing the scan root rescans everything under it. |
 
 The tree shows logical file sizes and counts each hard link separately. Compression, reserved space, and access permissions can affect how the totals compare with disk usage reported by the operating system. The scanner may skip symbolic links, nested mounts, and inaccessible items.
 
 ## Cleanup
 
-![Large files with their paths, sizes, and modification dates in the Cleanup view](docs/screenshots/cleanup.png)
+![Large files with their paths, sizes, and modification dates in the Cleanup view](docs/screenshots/en/cleanup.png)
 
-- **Temporary files (Временные файлы)** include eligible cache and temporary files that have gone unchanged for more than seven days. Close the apps that use them before cleanup.
-- **Large files (Крупные файлы)** are at least 100 MB each.
-- **Old files (Старые файлы)** were last modified more than a year ago. The modification date does not tell you when the file was last opened.
+- **Temporary files** include eligible cache and temporary files that have gone unchanged for more than seven days. Close the apps that use them before cleanup.
+- **Large files** are at least 100 MB each.
+- **Old files** were last modified more than a year ago. The modification date does not tell you when the file was last opened.
 
-Select up to 500 items and click **Clean up… (Очистить…)**. For a single item, right-click it or open its **…** menu. Select either a folder or individual files inside it.
+Select up to 500 items and click **Clean up…**. For a single item, right-click it or open its **…** menu. Select either a folder or individual files inside it.
 
 | Mode | What happens |
 | --- | --- |
-| **Move to Recycle Bin / Trash (В Корзину)** | The entire folder moves to the Recycle Bin on Windows or Trash on macOS and Linux, including any contents the scan skipped. You usually reclaim space when you empty it. On Windows, Space Cleaner checks for an explicit Recycle Bin size limit on the drive. |
-| **Delete permanently (Навсегда)** | Files bypass the Recycle Bin or Trash. Before deleting a folder, Space Cleaner checks its contents against the index. It skips folders with changes or items it could not verify. |
+| **Move to trash** | The entire folder moves to the Recycle Bin on Windows or Trash on macOS and Linux, including any contents the scan skipped. You usually reclaim space when you empty it. On Windows, Space Cleaner checks for an explicit Recycle Bin size limit on the drive. |
+| **Permanently** | Click **Delete permanently** to bypass the Recycle Bin or Trash. Before deleting a folder, Space Cleaner checks its contents against the index. It skips folders with changes or items it could not verify. |
 
 > [!WARNING]
 > Permanent deletion cannot be undone. If a file becomes inaccessible during cleanup, some files may already have been deleted. If moving an item to the Recycle Bin or Trash fails, Space Cleaner never switches to permanent deletion automatically.
@@ -80,25 +86,25 @@ Space Cleaner protects system paths from cleanup. On Windows, cleanup is availab
 
 ## Windows tools
 
-The Windows build includes two additional sections, **Programs (Программы)** and **Context menu (Контекстное меню)**.
+The Windows build includes two additional sections, **Programs** and **Context menu**.
 
 ### Installed programs
 
-![Installed applications with search, sorting, and uninstall controls](docs/screenshots/programs.png)
+![Installed applications with search, sorting, and uninstall controls](docs/screenshots/en/programs.png)
 
-Click an application's name to see its publisher, version, and uninstall method. The installer supplies the size estimate. Some uninstallers run without opening a separate window. For other applications, Space Cleaner opens Windows Settings.
+Click an application's name to see its publisher, version, and uninstall method. The installer supplies the size estimate. Click **Uninstall** to start removal. Some uninstallers run without opening a separate window. For other applications, Space Cleaner opens Windows Settings.
 
 The list refreshes automatically when Windows updates its program registrations and when you return to Space Cleaner. Your search, sort order, and scroll position stay in place. If a dialog is open, the list waits until you close it.
 
 ### File Explorer context menu
 
-![File Explorer commands with status indicators and actions for selected entries](docs/screenshots/menu.png)
+![File Explorer commands with status indicators and actions for selected entries](docs/screenshots/en/menu.png)
 
-1. Open **Issues (Проблемы)** to find entries that point to missing programs. **Unverified (Не проверено)** means Space Cleaner could not determine the entry's status. Click the name to inspect its path and registry entry.
+1. Open **Issues** to find entries that point to missing programs. **Unverified** means Space Cleaner could not determine the entry's status. Click the name to inspect its path and registry entry.
 2. Select individual rows or use the checkbox in the header to select all eligible entries matching the current filter.
-3. **Disable (Отключить)** hides a command. **Enable (Включить)** reverses a change made in Space Cleaner. Toggling a COM extension affects every menu that uses it for the current user.
-4. **Remove (Удалить)** removes the listed File Explorer registrations. The application's files stay on disk. Space Cleaner saves a backup before removing any entries.
-5. Choose **Removed → Restore (Удалённые → Вернуть)** to restore registry values and subkeys. Restoration stops if it encounters a conflicting registration. Restored keys inherit permissions from their parents.
+3. Click **Disable** to hide a command. To bring it back, open **Disabled** and click **Enable**. Toggling a COM extension affects every menu that uses it for the current user.
+4. **Remove** removes the listed File Explorer registrations. The application's files stay on disk. Space Cleaner saves a backup before removing any entries.
+5. Choose **Removed → Restore** to restore registry values and subkeys. Restoration stops if it encounters a conflicting registration. Restored keys inherit permissions from their parents.
 
 Backups are stored in `%LOCALAPPDATA%\SpaceCleaner\MenuBackups`. Their checksums are stored under the `Software\SpaceCleaner\MenuBackups` registry key. Keep the backups if you plan to restore entries later.
 
@@ -174,7 +180,7 @@ Install Node.js and Microsoft Edge, then run the commands below. The Playwright 
 ```sh
 npm install --no-save --package-lock=false playwright
 node tests/ui.cjs
-node tests/screenshots.cjs
+node tests/screenshots.cjs --en
 ```
 
-UI tests save screenshots in `test-results`. The separate README script generates four images in [docs/screenshots](docs/screenshots).
+UI tests save screenshots in `test-results`. The screenshot script generates four English images in [docs/screenshots/en](docs/screenshots/en). Omit `--en` to generate the Russian images in [docs/screenshots](docs/screenshots).

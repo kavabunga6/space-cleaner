@@ -13,9 +13,18 @@ use winreg::RegValue;
 
 const VAULT: &str = r"Software\SpaceCleaner\MenuBackups";
 const LIMIT: usize = 8 * 1024 * 1024;
-const BAD: &str = "Копия повреждена или содержит неподдерживаемые данные.";
-const CONFLICT: &str =
-    "Пункт уже существует. Восстановление отменено, чтобы не перезаписать изменения.";
+fn invalid_backup() -> &'static str {
+    tr!(
+        "Копия повреждена или содержит неподдерживаемые данные.",
+        "The backup is damaged or contains unsupported data."
+    )
+}
+fn restore_conflict() -> &'static str {
+    tr!(
+        "Пункт уже существует. Восстановление отменено, чтобы не перезаписать изменения.",
+        "This entry already exists. Restore canceled to avoid overwriting changes."
+    )
+}
 
 #[derive(Serialize, Deserialize, Hash)]
 pub(super) struct Registration {
@@ -35,16 +44,18 @@ impl Registration {
         }
     }
 
-    pub(super) fn valid(&self, com: bool) -> bool {
-        let Some(path) = self.path.strip_prefix(r"Software\Classes\") else {
-            return false;
-        };
+    pub(super) fn parts(&self, com: bool) -> Option<(&str, &str)> {
+        let path = self.path.strip_prefix(r"Software\Classes\")?;
         let sep = if com {
             r"\shellex\ContextMenuHandlers\"
         } else {
             r"\shell\"
         };
-        let Some((class, leaf)) = path.rsplit_once(sep) else {
+        path.rsplit_once(sep)
+    }
+
+    pub(super) fn valid(&self, com: bool) -> bool {
+        let Some((class, leaf)) = self.parts(com) else {
             return false;
         };
         let allowed = SCOPES.iter().any(|(s, _)| *s == class)
@@ -92,13 +103,13 @@ fn value_type(n: u32) -> io::Result<RegType> {
         5 => Ok(REG_DWORD_BIG_ENDIAN),
         7 => Ok(REG_MULTI_SZ),
         11 => Ok(REG_QWORD),
-        _ => Err(io::Error::other(BAD)), // Never recreate registry links.
+        _ => Err(io::Error::other(invalid_backup())), // Never recreate registry links.
     }
 }
 
 fn snapshot(machine: bool, path: &str, deleting: bool, depth: u8) -> io::Result<Tree> {
     if depth > 16 {
-        return Err(io::Error::other(BAD));
+        return Err(io::Error::other(invalid_backup()));
     }
     let root = hive(machine);
     const DELETE: u32 = 0x10000;
@@ -111,14 +122,14 @@ fn snapshot(machine: bool, path: &str, deleting: bool, depth: u8) -> io::Result<
     if deleting {
         let (parent, _) = path
             .rsplit_once('\\')
-            .ok_or_else(|| io::Error::other(BAD))?;
+            .ok_or_else(|| io::Error::other(invalid_backup()))?;
         root.open_subkey_with_flags(parent, KEY_CREATE_SUB_KEY)?;
     }
     let mut tree = Tree::default();
     for pair in key.enum_values() {
         let (name, value) = pair?;
         if name.contains(['\0', '\u{fffd}']) || name.eq_ignore_ascii_case("SymbolicLinkValue") {
-            return Err(io::Error::other(BAD));
+            return Err(io::Error::other(invalid_backup()));
         }
         let ty = value.vtype as u32;
         value_type(ty)?;
@@ -127,7 +138,7 @@ fn snapshot(machine: bool, path: &str, deleting: bool, depth: u8) -> io::Result<
     for child in key.enum_keys() {
         let name = child?;
         if !component(&name) {
-            return Err(io::Error::other(BAD));
+            return Err(io::Error::other(invalid_backup()));
         }
         let sub = snapshot(machine, &format!(r"{path}\{name}"), deleting, depth + 1)?;
         tree.children.insert(name, sub);
@@ -143,7 +154,7 @@ impl Tree {
         // Never delete a newly appeared subkey or a changed value.
         let current = snapshot(machine, path, false, 0)?;
         if !current.children.is_empty() || current.values != self.values {
-            return Err(io::Error::other(STALE));
+            return Err(io::Error::other(stale_record()));
         }
         hive(machine).delete_subkey(path)
     }
@@ -164,7 +175,7 @@ impl Tree {
     fn check(&self, machine: bool, path: &str) -> io::Result<()> {
         match snapshot(machine, path, false, 0) {
             Ok(existing) if self.includes(&existing) => Ok(()),
-            Ok(_) => Err(io::Error::other(CONFLICT)),
+            Ok(_) => Err(io::Error::other(restore_conflict())),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e),
         }
@@ -182,7 +193,7 @@ impl Tree {
             hive(machine).create_subkey_with_flags(path, KEY_QUERY_VALUE | KEY_SET_VALUE)?;
         for (name, (ty, data)) in &self.values {
             if name.contains('\0') {
-                return Err(io::Error::other(BAD));
+                return Err(io::Error::other(invalid_backup()));
             }
             let value = RegValue {
                 vtype: value_type(*ty)?,
@@ -190,14 +201,14 @@ impl Tree {
             };
             match key.get_raw_value(name) {
                 Ok(v) if v == value => (),
-                Ok(_) => return Err(io::Error::other(CONFLICT)),
+                Ok(_) => return Err(io::Error::other(restore_conflict())),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => key.set_raw_value(name, &value)?,
                 Err(e) => return Err(e),
             }
         }
         for (name, child) in &self.children {
             if !component(name) {
-                return Err(io::Error::other(BAD));
+                return Err(io::Error::other(invalid_backup()));
             }
             child.restore(machine, &format!(r"{path}\{name}"))?;
         }
@@ -226,16 +237,31 @@ impl Backup {
     }
 
     fn summary(&self, id: &str, machine: bool) -> Value {
-        json!({"id":id,"name":self.name,"scope":self.scope,"target":self.target,
-            "registry":location(&self.keys),"kind":if self.clsid.is_some(){"com"}else{"command"},
-            "machine":machine,"count":self.keys.len(),"disabled":self.disabled,
-            "detail":if self.disabled {"До удаления пункт был отключён"}else{"До удаления пункт был включён"}})
+        let detail = if self.disabled {
+            tr!(
+                "До удаления пункт был отключён",
+                "The entry was disabled before removal"
+            )
+        } else {
+            tr!(
+                "До удаления пункт был включён",
+                "The entry was enabled before removal"
+            )
+        };
+        json!({
+            "id": id, "name": self.name, "target": self.target,
+            "scope": display_scope(&self.keys, self.clsid.is_some(), &self.scope),
+            "registry": location(&self.keys),
+            "kind": if self.clsid.is_some() { "com" } else { "command" },
+            "machine": machine, "count": self.keys.len(), "disabled": self.disabled,
+            "detail": detail
+        })
     }
 }
 
 fn digest(data: &[u8]) -> io::Result<RegValue> {
     if data.len() > LIMIT {
-        return Err(io::Error::other(BAD));
+        return Err(io::Error::other(invalid_backup()));
     }
     let mut bytes = vec![0u8; 32];
     // SAFETY: SHA-256 has a 32-byte digest. Both slice capacities are explicit.
@@ -251,7 +277,10 @@ fn digest(data: &[u8]) -> io::Result<RegValue> {
         )
     };
     if code < 0 {
-        return Err(io::Error::other("Не удалось вычислить контрольную сумму."));
+        return Err(io::Error::other(tr!(
+            "Не удалось вычислить контрольную сумму.",
+            "Could not calculate the checksum."
+        )));
     }
     Ok(RegValue {
         vtype: REG_BINARY,
@@ -261,7 +290,7 @@ fn digest(data: &[u8]) -> io::Result<RegValue> {
 
 fn path_for(dir: &Path, id: &str) -> io::Result<std::path::PathBuf> {
     if id.len() != 16 || !id.bytes().all(|v| v.is_ascii_hexdigit()) {
-        return Err(io::Error::other(STALE));
+        return Err(io::Error::other(stale_record()));
     }
     Ok(dir.join(format!("{id}.json")))
 }
@@ -269,7 +298,7 @@ fn path_for(dir: &Path, id: &str) -> io::Result<std::path::PathBuf> {
 fn read(dir: &Path, id: &str, machine: bool, seal: &RegValue) -> io::Result<Backup> {
     let path = path_for(dir, id)?;
     if !path.symlink_metadata()?.is_file() {
-        return Err(io::Error::other(BAD));
+        return Err(io::Error::other(invalid_backup()));
     }
     let mut bytes = Vec::new();
     fs::File::open(path)?
@@ -279,18 +308,18 @@ fn read(dir: &Path, id: &str, machine: bool, seal: &RegValue) -> io::Result<Back
         || !(32..=33).contains(&seal.bytes.len())
         || digest(&bytes)?.bytes != seal.bytes[..32]
     {
-        return Err(io::Error::other(BAD));
+        return Err(io::Error::other(invalid_backup()));
     }
     let backup: Backup = serde_json::from_slice(&bytes)?;
     if !backup.valid(machine) {
-        return Err(io::Error::other(BAD));
+        return Err(io::Error::other(invalid_backup()));
     }
     Ok(backup)
 }
 
 fn persist(dir: &Path, backup: &Backup, machine: bool) -> io::Result<(RegKey, String, RegValue)> {
     if !backup.valid(machine) {
-        return Err(io::Error::other(BAD));
+        return Err(io::Error::other(invalid_backup()));
     }
     let data = serde_json::to_vec(backup)?;
     let mut seal = digest(&data)?;
@@ -315,9 +344,13 @@ fn persist(dir: &Path, backup: &Backup, machine: bool) -> io::Result<(RegKey, St
 
 fn error(e: io::Error) -> String {
     if e.kind() == io::ErrorKind::PermissionDenied {
-        "Доступ запрещён. Для системных пунктов могут потребоваться права администратора.".into()
+        tr!(
+            "Доступ запрещён. Для системных пунктов могут потребоваться права администратора.",
+            "Access denied. System entries may require administrator privileges."
+        )
+        .into()
     } else {
-        format!("Операция отменена. {e}")
+        tr_format!("Операция отменена. {e}", "Operation canceled. {e}")
     }
 }
 
@@ -326,7 +359,7 @@ fn remove(item: Entry, dir: &Path) -> io::Result<()> {
     for r in &item.keys {
         let tree = snapshot(r.machine, &r.path, true, 0)?;
         if Some(id_for(&tree)) != r.fingerprint {
-            return Err(io::Error::other(STALE));
+            return Err(io::Error::other(stale_record()));
         }
         trees.push(tree);
     }
@@ -354,8 +387,9 @@ fn remove(item: Entry, dir: &Path) -> io::Result<()> {
             complete &= tree.restore(r.machine, &r.path).is_ok();
         }
         if !complete {
-            return Err(io::Error::other(format!(
-                "Удаление прервано. Восстановите оставшиеся записи из копии. {e}"
+            return Err(io::Error::other(tr_format!(
+                "Удаление прервано. Восстановите оставшиеся записи из копии. {e}",
+                "Removal interrupted. Restore the remaining entries from the backup. {e}"
             )));
         }
         vault.delete_value(&id)?;
@@ -367,13 +401,24 @@ fn remove(item: Entry, dir: &Path) -> io::Result<()> {
 }
 
 pub fn remove_menu(id: &str, backups: &Path) -> Result<String, String> {
-    let item = inventory()?.into_iter().find(|r| r.id == id).ok_or(STALE)?;
+    let item = inventory()?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or(stale_record())?;
     if !item.can_remove {
-        return Err("Пункт защищён или его нельзя сохранить целиком.".into());
+        return Err(tr!(
+            "Пункт защищён или его нельзя сохранить целиком.",
+            "The entry is protected or cannot be backed up in full."
+        )
+        .into());
     }
     remove(item, backups).map_err(error)?;
     notify();
-    Ok("Пункт удалён. Резервная копия доступна в разделе удалённых.".into())
+    Ok(tr!(
+        "Пункт удалён. Резервная копия доступна в разделе удалённых.",
+        "Entry removed. Its backup is available under Removed."
+    )
+    .into())
 }
 
 pub fn menu_backups(backups: &Path) -> Result<Value, String> {
@@ -412,7 +457,7 @@ fn restore(token: &str, dir: &Path) -> io::Result<()> {
         let backup = read(dir, &id, machine, &seal)?;
         let vault = hive(machine).open_subkey_with_flags(VAULT, KEY_QUERY_VALUE | KEY_SET_VALUE)?;
         if vault.get_raw_value(&id)? != seal {
-            return Err(io::Error::other(STALE));
+            return Err(io::Error::other(stale_record()));
         }
         for (r, tree) in backup.keys.iter().zip(&backup.trees) {
             if seal.bytes.len() == 32
@@ -420,7 +465,7 @@ fn restore(token: &str, dir: &Path) -> io::Result<()> {
                     .open_subkey(&r.path)
                     .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
             {
-                return Err(io::Error::other(CONFLICT));
+                return Err(io::Error::other(restore_conflict()));
             }
             tree.check(r.machine, &r.path)?;
         }
@@ -444,13 +489,17 @@ fn restore(token: &str, dir: &Path) -> io::Result<()> {
         let _ = fs::remove_file(path_for(dir, &id)?);
         return Ok(());
     }
-    Err(io::Error::other(STALE))
+    Err(io::Error::other(stale_record()))
 }
 
 pub fn restore_menu(id: &str, backups: &Path) -> Result<String, String> {
     restore(id, backups).map_err(error)?;
     notify();
-    Ok("Пункт восстановлен. Может потребоваться перезапуск Проводника.".into())
+    Ok(tr!(
+        "Пункт восстановлен. Может потребоваться перезапуск Проводника.",
+        "Entry restored. You may need to restart File Explorer."
+    )
+    .into())
 }
 
 #[cfg(test)]

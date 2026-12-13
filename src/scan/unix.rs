@@ -23,7 +23,11 @@ const AVOID: &[&str] = &[
 
 pub(super) fn root_path(root: &Path, meta: &fs::Metadata) -> Result<PathBuf, String> {
     if !meta.is_dir() {
-        return Err("Выберите обычную папку или диск без перенаправления.".into());
+        return Err(tr!(
+            "Выберите обычную папку или диск без перенаправления.",
+            "Choose a folder or drive that is not redirected."
+        )
+        .into());
     }
     // Resolve parent aliases, e.g. /var -> /private/var on macOS, only after
     // rejecting a symbolic link as the selected directory itself.
@@ -33,7 +37,11 @@ pub(super) fn root_path(root: &Path, meta: &fs::Metadata) -> Result<PathBuf, Str
         .any(|p| path.starts_with(p))
         || AVOID.iter().any(|p| path == Path::new(p))
     {
-        return Err("Системная виртуальная папка недоступна для анализа.".into());
+        return Err(tr!(
+            "Системная виртуальная папка недоступна для анализа.",
+            "This virtual system folder cannot be scanned."
+        )
+        .into());
     }
     Ok(path)
 }
@@ -160,7 +168,10 @@ impl Batch {
             || dir.dev() != policy.device
             || !policy.visited.lock().unwrap().insert(dir.ino())
         {
-            return Err(io::Error::other("Папка изменилась или уже просмотрена."));
+            return Err(io::Error::other(tr!(
+                "Папка изменилась или уже просмотрена.",
+                "The folder changed or has already been scanned."
+            )));
         }
         let folder = policy.folder(path, dir.uid());
         let excluded = policy.excluded.get(path);

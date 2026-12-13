@@ -9,7 +9,10 @@ pub fn home() -> Option<String> {
 }
 
 pub fn data_dir() -> Result<PathBuf, String> {
-    let home = std::env::home_dir().ok_or("Недоступна домашняя папка.")?;
+    let home = std::env::home_dir().ok_or(tr!(
+        "Недоступна домашняя папка.",
+        "The home folder is unavailable."
+    ))?;
     #[cfg(target_os = "linux")]
     let dir = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -24,18 +27,18 @@ pub fn data_dir() -> Result<PathBuf, String> {
 pub fn pick(_: isize) -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
     let chosen = rfd::FileDialog::new()
-        .set_title("Выберите папку для анализа")
+        .set_title(tr!("Выберите папку для анализа", "Choose a folder to scan"))
         .pick_folder();
     #[cfg(target_os = "linux")]
     let chosen = on_main(|| {
         use gtk::{prelude::*, FileChooserAction, FileChooserDialog, ResponseType};
         let dialog = FileChooserDialog::with_buttons(
-            Some("Выберите папку для анализа"),
+            Some(tr!("Выберите папку для анализа", "Choose a folder to scan")),
             parent_window().as_ref(),
             FileChooserAction::SelectFolder,
             &[
-                ("Отмена", ResponseType::Cancel),
-                ("Открыть", ResponseType::Accept),
+                (tr!("Отмена", "Cancel"), ResponseType::Cancel),
+                (tr!("Открыть", "Open"), ResponseType::Accept),
             ],
         );
         dialog.set_modal(true);
@@ -52,7 +55,13 @@ pub fn pick(_: isize) -> Result<Option<String>, String> {
                 .map_err(|e| e.to_string())?
                 .into_os_string()
                 .into_string()
-                .map_err(|_| "Имя папки не в UTF-8.".to_string())
+                .map_err(|_| {
+                    tr!(
+                        "Имя папки не в UTF-8.",
+                        "The folder name is not valid UTF-8."
+                    )
+                    .to_string()
+                })
         })
         .transpose()
 }
@@ -70,10 +79,17 @@ fn parent_window() -> Option<gtk::Window> {
 #[cfg(target_os = "linux")]
 fn on_main<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
     let (tx, rx) = std::sync::mpsc::channel();
+    let language = crate::i18n::Language::current();
     gtk::glib::idle_add_once(move || {
-        let _ = tx.send(f());
+        let _ = tx.send(language.with(f));
     });
-    rx.recv().map_err(|_| "Окно приложения закрыто.".into())
+    rx.recv().map_err(|_| {
+        tr!(
+            "Окно приложения закрыто.",
+            "The application window is closed."
+        )
+        .into()
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -86,7 +102,11 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     if status.success() {
         Ok(())
     } else {
-        Err("Не удалось показать объект в Finder.".into())
+        Err(tr!(
+            "Не удалось показать объект в Finder.",
+            "Could not show the item in Finder."
+        )
+        .into())
     }
 }
 
@@ -114,11 +134,16 @@ pub fn reveal(path: &Path) -> Result<(), String> {
         }
     }
     // Some lightweight file managers can only open the surrounding directory.
-    let folder = path
-        .parent()
-        .ok_or("Не удалось найти родительскую папку.")?;
+    let folder = path.parent().ok_or(tr!(
+        "Не удалось найти родительскую папку.",
+        "Could not find the parent folder."
+    ))?;
     if !folder.is_dir() {
-        return Err("Папка больше не существует.".into());
+        return Err(tr!(
+            "Папка больше не существует.",
+            "The folder no longer exists."
+        )
+        .into());
     }
     gio::AppInfo::launch_default_for_uri(
         &gio::File::for_path(folder).uri(),

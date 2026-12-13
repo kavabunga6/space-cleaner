@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const read = file=>fs.readFileSync('ui/'+file,'utf8');
 const html=read('index.html').replace('/* STYLE */',()=>read('style.css'))
-  .replace('<!-- LOGO -->',()=>read('mark.svg')).replace('/* APP */',()=>read('app.js'));
+  .replace('<!-- LOGO -->',()=>read('mark.svg')).replace('/* I18N */',()=>read('i18n.js'))
+  .replace('/* APP */',()=>read('app.js'));
 fs.mkdirSync('test-results',{recursive:true});
 
 function installMock(platform){
@@ -54,10 +55,11 @@ function installMock(platform){
     const parent=table.get(args.parent);
     const found=items.filter(t=>!t.dir&&t.name.toLowerCase().includes((args.query||'').toLowerCase())).map(t=>({...t,reason:'temp'}));
     const result={stats,generation:2,current:args.current,ms:126,remaining:0,error:''};
-    const data={refresh:result,trash:result,deleteFiles:result,backups:[{...menu[0],id:'backup'}],toggleMenu:'Готово',removeMenu:'Готово',restoreMenu:'Готово',init:{platform,home,settings:{motion:false,auto:true},drives,version:'test'},scan:{generation:1,stats,ms:17530},drives,programs,menu,
+    const data={save:null,refresh:result,trash:result,deleteFiles:result,backups:[{...menu[0],id:'backup'}],toggleMenu:'Готово',removeMenu:'Готово',restoreMenu:'Готово',init:{platform,home,settings:{motion:false,auto:true},drives,version:'test'},scan:{generation:1,stats,ms:17530},drives,programs,menu,
       list:parent&&{ancestors:[root,...(parent.id?[parent]:[])],branches:parent.children,items:parent.children,total:parent.children.length},
       search:{total:found.length,items:found.slice(args.offset||0,(args.offset||0)+120)}};
     if(!(cmd in data)) throw new Error('Unexpected request '+cmd);
+    if(cmd==='init' && window.savedLanguage)data.init.settings.language=window.savedLanguage;
     const reply=structuredClone(data[cmd]);
     setTimeout(()=>window.receive(seq,reply),cmd==='programs'&&window.delayInventory?350:4);
   }};
@@ -66,8 +68,20 @@ function installMock(platform){
 async function test(){
   const browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'msedge',headless:true});
   try {
-    for(const [width,height,scale,platform='windows'] of [[1340,854,1],[790,520,1],[1072,680,1.25],[900,665,1],[630,455,1],[1340,854,1,'macos'],[790,520,1,'linux'],[1072,680,1.25,'linux']]) {
-      const p=await browser.newPage({viewport:{width,height}});
+    // The stored preference must reach the native host before the first scan.
+    for (const [locale,saved,expected] of [['fr-FR','system','en'],['en-US','ru','ru'],['ru-RU','en','en']]) {
+      const p=await browser.newPage({locale});
+      await p.evaluate(installMock,'linux');
+      await p.evaluate(value=>window.savedLanguage=value,saved);
+      await p.setContent(html.replace('/* SYSTEM */',''));
+      await p.waitForSelector('.row',{timeout:4000});
+      assert.equal(await p.locator('html').getAttribute('lang'),expected);
+      assert.equal(await p.evaluate(()=>window.calls.find(c=>c.cmd==='scan').args.lang),expected);
+      assert.equal(await p.evaluate(()=>tr('select','Отчёт {0}')),expected==='en'?'Select Отчёт {0}':'Выбрать Отчёт {0}');
+      await p.close();
+    }
+    for(const lang of ['ru','en']) for(const [width,height,scale,platform='windows'] of [[1340,854,1],[790,520,1],[1072,680,1.25],[900,665,1],[630,455,1],[1340,854,1,'macos'],[790,520,1,'linux'],[1072,680,1.25,'linux']]) {
+      const p=await browser.newPage({viewport:{width,height},locale:lang==='ru'?'ru-RU':'en-US'});
       p.setDefaultTimeout(4000);
       const errors=[];
       p.on('pageerror',e=>errors.push(String(e)));
@@ -87,6 +101,16 @@ async function test(){
               if(Math.abs(r.y-a.y)>1||Math.abs(r.bottom-a.bottom)>1)problems.push('staggered: '+row.className);
             }
           }
+          const setting=document.querySelector('dialog[open] .language select');
+          if(setting){
+            const style=getComputedStyle(setting);
+            const svg=setting.nextElementSibling;
+            if(rect(svg).right>rect(setting).right-9 || parseFloat(style.paddingRight)<rect(svg).width+18)
+              problems.push('language arrow spacing');
+            const switches=[...document.querySelectorAll('.toggle input')];
+            if(switches.some(toggle=>Math.abs(rect(toggle).right-rect(setting).right)>1))
+              problems.push('language control alignment');
+          }
           const headers=[...document.querySelectorAll('.tree-head>span')];
           const cells=[...(document.querySelector('.row,.sys-row:not(.tree-head)')?.children||[])];
           if(headers.length&&cells.length){
@@ -96,18 +120,35 @@ async function test(){
               if(visible(el)&&cell&&Math.abs(rect(el).x-rect(cell).x)>1)problems.push('column '+el.innerText+' '+rect(el).x+' vs '+rect(cell).x);
             });
           }
-          for(const el of document.querySelectorAll('body,main,.toolbar,.summary,.system,.sys-row,.row,nav button,header .btn,.suggestions .panel,.tabs,.map,.layout,.tree-head,#selection, .status, aside, .dialog, .actions')) {
+          for(const el of document.querySelectorAll('body,main,.toolbar,.summary,.system,.sys-row,.row,nav button,header .btn,.suggestions .panel,.tabs,.map,.layout,.tree-head,#selection, .status, aside, dialog,.toggle,.actions')) {
             if(visible(el)&&el.scrollWidth>el.clientWidth+1)problems.push('overflow '+el.className+' '+el.scrollWidth+' / '+el.clientWidth);
           }
           if(!document.querySelector('#toast').hidden&&document.querySelector('#toast').classList.contains('error')) problems.push('error toast: '+document.querySelector('#toast').innerText);
           return [...new Set(problems)];
         });
         if(metrics.length)errors.push([label,metrics]);
-        if(label==='analysis'||[1340,790,1072].includes(width))await p.screenshot({path:'test-results/'+platform+'-'+width+'-'+label+'.png'});
+        if(label==='analysis'||[1340,790,1072].includes(width))await p.screenshot({path:'test-results/'+(lang==='en'?'en-':'')+platform+'-'+width+'-'+label+'.png'});
       };
       assert.equal(await p.locator('nav [data-act=page]').count(),platform==='windows'?4:2);
       if(platform!=='windows')assert.doesNotMatch(await p.locator('body').innerText(),/Windows|Проводник|Контекстное меню/);
+      assert.equal(await p.locator('html').getAttribute('lang'),lang);
+      assert.equal(await p.locator('h1').innerText(),lang==='en'?'Disk usage':'Анализ диска');
       await shot('analysis');
+      await p.locator('.row input').first().check();
+      await p.click('[data-act=settings]');
+      await shot('settings');
+      const select='[data-setting=language]';
+      assert.equal(await p.locator(select).inputValue(),'system');
+      await p.selectOption(select,lang==='ru'?'en':'ru');
+      await p.waitForFunction(lang=>document.documentElement.lang!==lang,lang);
+      assert.equal(await p.locator('dialog h2').innerText(),lang==='ru'?'Settings':'Настройки');
+      assert.equal(await p.evaluate(()=>window.calls.find(r=>r.cmd==='save').args.language),lang==='ru'?'en':'ru');
+      await p.selectOption(select,'system');
+      await p.waitForFunction(lang=>document.documentElement.lang===lang,lang);
+      await p.click('dialog [data-act=close]');
+      await p.waitForSelector('.row');
+      assert.equal(await p.locator('.row input').first().isChecked(),true);
+      await p.click('[data-act=resetSelection]');
       await p.locator('[data-act=expand]').first().click();
       await p.waitForSelector('.children .row');
       await shot('nested');
@@ -133,6 +174,7 @@ async function test(){
       assert.equal(await p.locator('dialog [data-act=commit]').isDisabled(),platform==='windows'&&width===790);
       await p.click('dialog [data-act=directMode]');
       await shot('permanent');
+      assert.match(await p.locator('.notice').innerText(),lang==='en'?/cannot be undone/:/Отменить это действие нельзя/);
       await p.click('dialog [data-act=commit]');
       await p.waitForFunction(()=>window.calls.some(r=>r.cmd==='deleteFiles')&&!document.body.classList.contains('working'));
       assert.equal(await p.evaluate(()=>window.calls.filter(r=>r.cmd==='scan').length),1);
@@ -148,7 +190,7 @@ async function test(){
       await p.fill('.programs input[type=search]','Издатель');
       await removeProgram('Games');
       await shot('uninstall');
-      assert.match(await p.locator('dialog').innerText(),/без дополнительных окон/);
+      assert.match(await p.locator('dialog').innerText(),lang==='en'?/without any further prompts/:/без дополнительных окон/);
       const scroll=await p.locator('#sys-list').evaluate(el=>el.scrollTop);
       await p.click('dialog [data-act=agree]');
       await countPrograms(10);
@@ -215,7 +257,7 @@ async function test(){
       await p.waitForFunction(()=>window.calls.some(r=>r.cmd==='restoreMenu'));
       }
       await p.close();
-      console.log(platform,width,JSON.stringify(errors));
+      console.log(lang,platform,width,JSON.stringify(errors));
       if(errors.length)process.exitCode=1;
     }
   }finally{await browser.close()}

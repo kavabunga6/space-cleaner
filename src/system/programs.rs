@@ -140,7 +140,7 @@ fn inventory() -> Result<Vec<Program>, String> {
                     size: u64::from(key.get_value::<u32, _>("EstimatedSize").unwrap_or(0)) * 1024,
                     installed: date(&text(&key, "InstallDate")),
                     method: "settings",
-                    target: "Параметры Windows".to_string(),
+                    target: String::new(),
                     args: String::new(),
                 };
                 if !elevated && key.get_value::<u32, _>("NoRemove").unwrap_or(0) == 0 {
@@ -166,23 +166,42 @@ fn inventory() -> Result<Vec<Program>, String> {
         }
     }
     if !readable {
-        return Err("Не удалось прочитать реестр установленных программ.".into());
+        return Err(tr!(
+            "Не удалось прочитать реестр установленных программ.",
+            "Could not read the installed applications from the registry."
+        )
+        .into());
     }
     result.sort_by_cached_key(|app| app.name.to_lowercase());
     Ok(result)
 }
 
 pub fn programs() -> Result<Value, String> {
-    serde_json::to_value(inventory()?).map_err(|e| e.to_string())
+    let mut apps = inventory()?;
+    // Only the presentation gets translated. Hash the original registration
+    // and launch method so a language change never changes an action ID.
+    for app in &mut apps {
+        if app.method == "settings" {
+            app.target = tr!("Параметры Windows", "Windows Settings").to_owned();
+        }
+    }
+    serde_json::to_value(apps).map_err(|e| e.to_string())
 }
 
 fn settings() -> Result<String, String> {
     crate::platform::apps_settings(0)?;
-    Ok("Выберите программу в открывшемся списке Windows и нажмите «Удалить».".into())
+    Ok(tr!(
+        "Выберите программу в открывшемся списке Windows и нажмите «Удалить».",
+        "Select the app in Windows Settings and click Uninstall."
+    )
+    .into())
 }
 
 pub fn uninstall(id: &str) -> Result<String, String> {
-    let app = inventory()?.into_iter().find(|p| p.id == id).ok_or(STALE)?;
+    let app = inventory()?
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or(stale_record())?;
     let mut command = match app.method {
         "msi" => {
             let mut buffer = [0u16; 512];
@@ -201,7 +220,7 @@ pub fn uninstall(id: &str) -> Result<String, String> {
         "exe" => {
             // A direct .exe invocation only, never cmd /c, PowerShell, or runas.
             let mut cmd = Command::new(&app.target);
-            cmd.current_dir(Path::new(&app.target).parent().ok_or(STALE)?);
+            cmd.current_dir(Path::new(&app.target).parent().ok_or(stale_record())?);
             if !app.args.is_empty() {
                 cmd.raw_arg(&app.args);
             }
@@ -212,9 +231,16 @@ pub fn uninstall(id: &str) -> Result<String, String> {
     match command.spawn() {
         // The launcher can exit before another process finishes uninstalling.
         // Only a new inventory can tell us whether the entry disappeared.
-        Ok(_) => Ok("Удаление запущено. Список обновится автоматически.".into()),
+        Ok(_) => Ok(tr!(
+            "Удаление запущено. Список обновится автоматически.",
+            "Uninstall started. The list will refresh automatically."
+        )
+        .into()),
         Err(e) if e.raw_os_error() == Some(740) => settings(), // ERROR_ELEVATION_REQUIRED
-        Err(e) => Err(format!("Не удалось запустить удаление. {e}")),
+        Err(e) => Err(tr_format!(
+            "Не удалось запустить удаление. {e}",
+            "Could not start the uninstaller. {e}"
+        )),
     }
 }
 

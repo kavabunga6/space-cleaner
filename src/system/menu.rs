@@ -11,16 +11,50 @@ pub use backup::{menu_backups, remove_menu, restore_menu};
 const LEGACY: &str = "LegacyDisable";
 const BLOCKED: &str = r"Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked";
 const MARKER: &str = "Space Cleaner / disabled / v1";
-const SCOPES: &[(&str, &str)] = &[
-    ("*", "Файлы"),
-    ("AllFilesystemObjects", "Файлы и папки"),
-    ("Directory", "Папки"),
-    (r"Directory\Background", "Фон папки"),
-    ("DesktopBackground", "Рабочий стол"),
-    ("Folder", "Все папки"),
-    ("Drive", "Диски"),
-    ("LibraryFolder", "Библиотеки"),
-    (r"LibraryFolder\Background", "Фон библиотеки"),
+// Registry IDs include a hash of the full entry. Keep both versions of
+// each reason in that hash and localize only for display.
+#[derive(Hash)]
+struct Label(&'static str, &'static str);
+
+#[derive(Hash)]
+struct Detail {
+    reason: Label,
+    admin: bool,
+}
+
+impl Serialize for Detail {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let reason = tr!(self.reason.0, self.reason.1);
+        if self.admin {
+            serializer.serialize_str(&tr_format!(
+                "{reason}. Для изменения могут потребоваться права администратора.",
+                "{reason}. Changes may require administrator privileges."
+            ))
+        } else {
+            serializer.serialize_str(reason)
+        }
+    }
+}
+
+const SCOPES: &[(&str, Label)] = &[
+    ("*", Label("Файлы", "Files")),
+    (
+        "AllFilesystemObjects",
+        Label("Файлы и папки", "Files and folders"),
+    ),
+    ("Directory", Label("Папки", "Directories")),
+    (
+        r"Directory\Background",
+        Label("Фон папки", "Folder background"),
+    ),
+    ("DesktopBackground", Label("Рабочий стол", "Desktop")),
+    ("Folder", Label("Все папки", "All folders")),
+    ("Drive", Label("Диски", "Drives")),
+    ("LibraryFolder", Label("Библиотеки", "Libraries")),
+    (
+        r"LibraryFolder\Background",
+        Label("Фон библиотеки", "Library background"),
+    ),
 ];
 
 #[derive(Serialize, Hash)]
@@ -32,7 +66,7 @@ struct Entry {
     target: String,
     kind: &'static str,
     state: &'static str,
-    detail: String,
+    detail: Detail,
     registry: String,
     #[serde(skip)]
     clsid: Option<String>,
@@ -86,14 +120,25 @@ fn notify() {
 
 // An inaccessible/network/removable drive or an unresolvable parameter is
 // not evidence of an uninstalled application. Only definite local misses count.
-fn inspect_file(path: &str) -> (&'static str, &'static str) {
+fn inspect_file(path: &str) -> (&'static str, Label) {
     if !on_fixed_drive(path) {
-        return ("unknown", "Путь не указывает на локальный несъёмный диск");
+        return (
+            "unknown",
+            Label(
+                "Путь не указывает на локальный несъёмный диск",
+                "The path does not point to a fixed local drive",
+            ),
+        );
     }
     match fs::metadata(path) {
-        Ok(file) if file.is_file() => ("ok", "Файл найден"),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => ("broken", "Файл не найден"),
-        _ => ("unknown", "Не удалось проверить файл"),
+        Ok(file) if file.is_file() => ("ok", Label("Файл найден", "File found")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            ("broken", Label("Файл не найден", "File not found"))
+        }
+        _ => (
+            "unknown",
+            Label("Не удалось проверить файл", "Could not check the file"),
+        ),
     }
 }
 
@@ -185,19 +230,30 @@ fn commands(machine: bool, class: &str, scope: &str, entries: &mut Vec<Entry>) {
         let (state, reason) = if external {
             (
                 "disabled",
-                "Отключено Windows или другой программой. Измените в исходных настройках.",
+                Label(
+                    "Отключено Windows или другой программой. Измените в исходных настройках.",
+                    "Disabled by Windows or another app. Change it in the original settings.",
+                ),
             )
         } else if ours {
-            ("disabled", "Отключено в Space Cleaner")
+            (
+                "disabled",
+                Label("Отключено в Space Cleaner", "Disabled in Space Cleaner"),
+            )
         } else if binary.is_some() {
             inspect_file(&target)
         } else {
-            ("unknown", "Сложная команда, требуется ручная проверка")
+            (
+                "unknown",
+                Label(
+                    "Сложная команда, требуется ручная проверка",
+                    "Complex command, review manually",
+                ),
+            )
         };
-        let detail = if !external && machine {
-            format!("{reason}. Для изменения могут потребоваться права администратора.")
-        } else {
-            reason.to_owned()
+        let detail = Detail {
+            reason,
+            admin: !external && machine,
         };
         let registration = Registration::new(machine, path.clone());
         let mut entry = Entry {
@@ -223,7 +279,7 @@ fn commands(machine: bool, class: &str, scope: &str, entries: &mut Vec<Entry>) {
     }
 }
 
-type Diagnosis = (String, &'static str, &'static str);
+type Diagnosis = (String, &'static str, Label);
 
 fn inspect_com_view(clsid: &str, view: u32) -> Option<Diagnosis> {
     let hkcr = RegKey::predef(HKEY_CLASSES_ROOT);
@@ -231,7 +287,10 @@ fn inspect_com_view(clsid: &str, view: u32) -> Option<Diagnosis> {
         Some((
             clsid.to_owned(),
             "unknown",
-            "Не удалось проверить обработчик",
+            Label(
+                "Не удалось проверить обработчик",
+                "Could not check the handler",
+            ),
         ))
     };
     let class = match hkcr.open_subkey_with_flags(format!(r"CLSID\{clsid}"), KEY_READ | view) {
@@ -277,12 +336,19 @@ fn inspect_com(clsid: &str) -> Diagnosis {
         .open_subkey(format!(r"PackagedCom\ClassIndex\{clsid}"))
         .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
     {
-        (clsid.to_owned(), "broken", "Обработчик не зарегистрирован")
+        (
+            clsid.to_owned(),
+            "broken",
+            Label("Обработчик не зарегистрирован", "Handler is not registered"),
+        )
     } else {
         (
             clsid.to_owned(),
             "unknown",
-            "Не удалось проверить обработчик",
+            Label(
+                "Не удалось проверить обработчик",
+                "Could not check the handler",
+            ),
         )
     }
 }
@@ -367,12 +433,21 @@ fn handlers(scopes: &[(String, String)], entries: &mut Vec<Entry>) {
         let (target, mut state, mut reason) = inspect_com(&clsid);
         if external {
             state = "disabled";
-            reason = "Заблокировано Windows или другой программой. Измените в исходных настройках.";
+            reason = Label(
+                "Заблокировано Windows или другой программой. Измените в исходных настройках.",
+                "Blocked by Windows or another app. Change it in the original settings.",
+            );
         } else if ours {
             state = "disabled";
-            reason = "Отключено в Space Cleaner для всех меню пользователя";
+            reason = Label(
+                "Отключено в Space Cleaner для всех меню пользователя",
+                "Disabled in Space Cleaner for all of this user’s menus",
+            );
         } else if critical {
-            reason = "Системная команда Проводника защищена от изменений.";
+            reason = Label(
+                "Системная команда Проводника защищена от изменений.",
+                "This File Explorer system command cannot be changed.",
+            );
         }
         let mut entry = Entry {
             id: String::new(),
@@ -381,7 +456,10 @@ fn handlers(scopes: &[(String, String)], entries: &mut Vec<Entry>) {
             target,
             kind: "com",
             state,
-            detail: reason.into(),
+            detail: Detail {
+                reason,
+                admin: false,
+            },
             registry: location(&keys),
             clsid: Some(clsid),
             machine: keys.iter().any(|r| r.machine),
@@ -402,11 +480,15 @@ fn handlers(scopes: &[(String, String)], entries: &mut Vec<Entry>) {
 fn inventory() -> Result<Vec<Entry>, String> {
     let hkcr = RegKey::predef(HKEY_CLASSES_ROOT);
     if hkcr.open_subkey("Directory").is_err() {
-        return Err("Не удалось прочитать реестр контекстного меню.".into());
+        return Err(tr!(
+            "Не удалось прочитать реестр контекстного меню.",
+            "Could not read the context menu registry entries."
+        )
+        .into());
     }
     let mut scopes: Vec<_> = SCOPES
         .iter()
-        .map(|&(class, scope)| (class.to_owned(), scope.to_owned()))
+        .map(|(class, scope)| ((*class).to_owned(), scope.0.to_owned()))
         .collect();
     if let Ok(associations) = hkcr.open_subkey("SystemFileAssociations") {
         for name in associations.enum_keys().flatten() {
@@ -438,8 +520,37 @@ fn inventory() -> Result<Vec<Entry>, String> {
     Ok(entries)
 }
 
+// Existing backups have a Russian scope label. Rebuild the English label
+// from registration classes, preserving the actual file type verbatim.
+fn display_scope(keys: &[Registration], com: bool, original: &str) -> String {
+    if crate::i18n::Language::current() == crate::i18n::Language::Ru {
+        return original.to_owned();
+    }
+    let mut labels = Vec::new();
+    for key in keys {
+        let Some((class, _)) = key.parts(com) else {
+            return original.to_owned();
+        };
+        let label = if let Some((_, label)) = SCOPES.iter().find(|(s, _)| *s == class) {
+            label.1.to_owned()
+        } else if let Some(name) = class.strip_prefix(r"SystemFileAssociations\") {
+            format!("File type · {name}")
+        } else {
+            return original.to_owned();
+        };
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    labels.join(", ")
+}
+
 pub fn menu() -> Result<Value, String> {
-    serde_json::to_value(inventory()?).map_err(|e| e.to_string())
+    let mut entries = inventory()?;
+    for entry in &mut entries {
+        entry.scope = display_scope(&entry.keys, entry.clsid.is_some(), &entry.scope);
+    }
+    serde_json::to_value(entries).map_err(|e| e.to_string())
 }
 
 fn validate_marker(current: io::Result<winreg::RegValue>, disabled: bool) -> io::Result<()> {
@@ -448,7 +559,7 @@ fn validate_marker(current: io::Result<winreg::RegValue>, disabled: bool) -> io:
         (true, Err(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         (false, Ok(value)) if value == MARKER.to_reg_value() => Ok(()),
         (_, Err(e)) => Err(e),
-        _ => Err(io::Error::other(STALE)),
+        _ => Err(io::Error::other(stale_record())),
     }
 }
 
@@ -483,7 +594,7 @@ fn apply(item: Entry, disabled: bool) -> io::Result<()> {
             KEY_QUERY_VALUE | KEY_SET_VALUE,
         )?;
         if key.get_raw_value("SymbolicLinkValue").is_ok() {
-            return Err(io::Error::other(STALE));
+            return Err(io::Error::other(stale_record()));
         }
         change_marker(key, LEGACY, disabled)?;
     }
@@ -501,25 +612,30 @@ pub fn set_disabled(id: &str, disabled: bool) -> Result<String, String> {
     let item = inventory()?
         .into_iter()
         .find(|entry| entry.id == id)
-        .ok_or(STALE)?;
+        .ok_or(stale_record())?;
     if !item.can_toggle || !may_change(item.state, disabled) {
-        return Err(STALE.into());
+        return Err(stale_record().into());
     }
     apply(item, disabled).map_err(|e| match e.kind() {
-        io::ErrorKind::PermissionDenied => {
-            "Доступ запрещён. Для системных пунктов могут потребоваться права администратора."
-                .to_owned()
-        }
-        _ => format!("Не удалось изменить запись. {e}"),
+        io::ErrorKind::PermissionDenied => tr!(
+            "Доступ запрещён. Для системных пунктов могут потребоваться права администратора.",
+            "Access denied. System entries may require administrator privileges."
+        )
+        .to_owned(),
+        _ => tr_format!(
+            "Не удалось изменить запись. {e}",
+            "Could not change the entry. {e}"
+        ),
     })?;
     notify();
     let status = if disabled {
-        "Пункт отключён."
+        tr!("Пункт отключён.", "Entry disabled.")
     } else {
-        "Отключение отменено."
+        tr!("Отключение отменено.", "Entry enabled.")
     };
-    Ok(format!(
-        "{status} Может потребоваться перезапуск Проводника."
+    Ok(tr_format!(
+        "{status} Может потребоваться перезапуск Проводника.",
+        "{status} You may need to restart File Explorer."
     ))
 }
 
@@ -548,7 +664,18 @@ mod tests {
                 .unwrap();
             let find = |name: &str| inventory().unwrap().into_iter().find(|r| r.name == name);
             let item = find("Example").unwrap();
-            set_disabled(&item.id, true).unwrap();
+            crate::i18n::Language::En.with(|| {
+                let listing = menu().unwrap();
+                let rendered = listing
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["id"] == item.id)
+                    .unwrap();
+                assert_eq!(rendered["scope"], "Directories");
+                assert_eq!(rendered["name"], "Example");
+                set_disabled(&item.id, true).unwrap();
+            });
             assert!(remove_menu(&item.id, &backups).is_err()); // obsolete selection
             let disabled = find("Example").unwrap();
             assert_eq!(disabled.state, "disabled");
@@ -558,6 +685,11 @@ mod tests {
             assert!(find("Example").is_none());
             let saved = menu_backups(&backups).unwrap();
             let token = saved[0]["id"].as_str().unwrap();
+            crate::i18n::Language::En.with(|| {
+                let translated = menu_backups(&backups).unwrap();
+                assert_eq!(translated[0]["id"], token);
+                assert_eq!(translated[0]["scope"], "Directories");
+            });
             let backup = fs::read_dir(&backups)
                 .unwrap()
                 .next()

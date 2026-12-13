@@ -25,6 +25,7 @@ import app.spacecleaner.Applications.Entry;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.*;
 
 /** Installed applications for the active Android profile. Root is opt-in per visit. */
@@ -65,19 +66,28 @@ final class AppPanel {
         field.setBackground(ui.shape(PANEL, 15));
         ImageView glass = ui.add(field, ui.icon(R.drawable.ic_search, MUTED), 40, 40);
         ui.pad(glass, 10, 10);
-        search = ui.add(field, input("Поиск приложений"), 0, MATCH, 1);
+        search = ui.add(field, input(host.getString(R.string.apps_search)), 0, MATCH, 1);
         ImageView clear =
                 ui.add(
                         field,
-                        ui.action(R.drawable.ic_close, "Очистить поиск", () -> search.setText("")),
+                        ui.action(
+                                R.drawable.ic_close,
+                                host.getString(R.string.apps_clear_search),
+                                () -> search.setText("")),
                         44,
                         44);
         clear.setVisibility(View.GONE);
         ui.gap(top, 10);
-        rootButton = ui.add(top, ui.button("Root", SOFT, MUTED, this::toggleRoot), WRAP, 48);
+        rootButton =
+                ui.add(
+                        top,
+                        ui.button(
+                                host.getString(R.string.apps_root), SOFT, MUTED, this::toggleRoot),
+                        WRAP,
+                        48);
         ui.add(controls, new View(host), 10, 12);
         bar = ui.put(controls, ui.row());
-        String[] names = {"Все", "Личные", "Система"};
+        int[] names = {R.string.screen_all, R.string.apps_personal, R.string.apps_system};
         for (int i = 0; i < tabs.length; i++) {
             if (i != 0) ui.gap(bar, 6);
             int position = i;
@@ -85,7 +95,7 @@ final class AppPanel {
                     ui.add(
                             bar,
                             ui.button(
-                                    names[i],
+                                    host.getString(names[i]),
                                     PANEL,
                                     MUTED,
                                     () -> {
@@ -178,7 +188,7 @@ final class AppPanel {
         }
         loading = true;
         if (apps.isEmpty()) display(true);
-        else summary.setText("Обновление…");
+        else summary.setText(host.getString(R.string.apps_refreshing));
         work.execute(
                 () -> {
                     try {
@@ -195,7 +205,7 @@ final class AppPanel {
         loading = false;
         if (fresh != null) apps = fresh;
         display(true);
-        if (fresh == null) message("Не удалось обновить список приложений.");
+        if (fresh == null) message(host.getString(R.string.apps_refresh_error));
         if (again && !busy) {
             again = false;
             reload();
@@ -207,15 +217,15 @@ final class AppPanel {
         View anchor = first >= 0 ? layout.findViewByPosition(first) : null;
         int offset = anchor == null ? 0 : anchor.getTop();
         String key = first >= 0 && first < visible.size() ? visible.get(first).packageName : "";
-        String q = search.getText().toString().trim().toLowerCase(RU);
+        String q = search.getText().toString().trim().toLowerCase(Locale.ROOT);
         int position = Math.max(0, first);
         long bytes = 0;
         visible.clear();
         for (Entry e : apps) {
             if (filter != 0 && e.system != (filter == 2)) continue;
             if (!q.isEmpty()
-                    && !e.name.toLowerCase(RU).contains(q)
-                    && !e.packageName.toLowerCase(RU).contains(q)) continue;
+                    && !e.name.toLowerCase(Locale.ROOT).contains(q)
+                    && !e.packageName.toLowerCase(Locale.ROOT).contains(q)) continue;
             if (e.packageName.equals(key)) position = visible.size();
             visible.add(e);
             bytes += e.size;
@@ -228,16 +238,19 @@ final class AppPanel {
         }
         summary.setText(
                 busy
-                        ? "Выполняется…"
+                        ? host.getString(R.string.apps_running)
                         : loading
-                                ? "Обновление…"
+                                ? host.getString(R.string.apps_refreshing)
                                 : visible.isEmpty()
-                                        ? "Ничего не найдено"
-                                        : "Приложения · " + count(visible.size()));
-        total.setText(visible.isEmpty() ? "" : "APK · " + bytes(bytes) + " ↓");
-        rootButton.setText(root ? "Root ✓" : "Root");
+                                        ? host.getString(R.string.apps_empty)
+                                        : host.getString(
+                                                R.string.apps_count, count(visible.size())));
+        total.setText(
+                visible.isEmpty() ? "" : host.getString(R.string.apps_apk_size, bytes(bytes)));
+        rootButton.setText(root ? R.string.apps_root_active : R.string.apps_root);
         rootButton.setTextColor(root ? ORANGE : MUTED);
-        rootButton.setContentDescription(root ? "Выключить режим root" : "Запросить права root");
+        rootButton.setContentDescription(
+                host.getString(root ? R.string.apps_root_disable : R.string.apps_root_enable));
         rootButton.setEnabled(!busy);
         rows.notifyDataSetChanged();
         if (!visible.isEmpty())
@@ -283,7 +296,13 @@ final class AppPanel {
             action.setImageResource(lock ? R.drawable.ic_lock : R.drawable.ic_trash);
             action.setColorFilter(lock ? MUTED : root ? ORANGE : RED);
             action.setContentDescription(
-                    (lock ? "Настройки " : root ? "Удалить через root " : "Удалить ") + app.name);
+                    host.getString(
+                            lock
+                                    ? R.string.apps_settings_for
+                                    : root
+                                            ? R.string.apps_uninstall_with_root
+                                            : R.string.apps_uninstall_app,
+                            app.name));
             String key = app.packageName + "|" + app.updated;
             Drawable.ConstantState hit = cache.get(key);
             if (hit != null) {
@@ -348,28 +367,26 @@ final class AppPanel {
                             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             Uri.fromParts("package", app.packageName, null)));
         } catch (RuntimeException unavailable) {
-            message("Настройки приложения недоступны.");
+            message(host.getString(R.string.apps_settings_unavailable));
         }
     }
 
     private void choose(Entry app) {
         if (closed || busy || app == null) return;
         if (!Applications.stillInstalled(host, app)) {
-            message("Приложение изменилось. Проверьте обновлённый список.");
+            message(host.getString(R.string.apps_review_changes));
             reload();
             return;
         }
         if (root) {
-            String note =
-                    "Удалить «"
-                            + app.name
-                            + "» и его данные из текущего профиля? "
-                            + "Правила Android могут затронуть и связанные профили. Отменить удаление нельзя.";
-            if (app.system)
-                note +=
-                        "\n\nУдаление системного компонента может нарушить работу Android "
-                                + "или помешать загрузке устройства. Системный APK останется на диске.";
-            confirm("Удаление через root", note, app, "Удалить", () -> runRoot(app));
+            String note = host.getString(R.string.apps_root_question, app.name);
+            if (app.system) note += "\n\n" + host.getString(R.string.apps_system_warning);
+            confirm(
+                    host.getString(R.string.apps_root_title),
+                    note,
+                    app,
+                    host.getString(R.string.apps_uninstall),
+                    () -> runRoot(app));
         } else if (app.system) {
             settings(app);
         } else {
@@ -392,12 +409,10 @@ final class AppPanel {
             return;
         }
         confirm(
-                "Доступ root",
-                "Менеджер root может запросить права суперпользователя. "
-                        + "Это позволит удалять приложения из текущего профиля, включая системные. "
-                        + "Ошибка при выборе может нарушить работу Android. Каждое удаление потребует подтверждения.",
+                host.getString(R.string.apps_root_access),
+                host.getString(R.string.apps_root_info),
                 null,
-                "Запросить",
+                host.getString(R.string.apps_request),
                 () -> runRoot(null));
     }
 
@@ -421,16 +436,21 @@ final class AppPanel {
                 ui.gap(panel, 10);
                 ui.put(
                         panel,
-                        ui.text("Для подтверждения введите точное имя пакета.", 14, MUTED, false));
+                        ui.text(host.getString(R.string.apps_confirm_package), 14, MUTED, false));
                 ui.gap(panel, 8);
-                typed = ui.add(panel, input("Имя пакета"), MATCH, 48);
+                typed = ui.add(panel, input(host.getString(R.string.apps_package_name)), MATCH, 48);
                 typed.setBackground(ui.shape(BG, 12));
                 ui.pad(typed, 10, 0);
             }
         }
         ui.gap(panel, 20);
         LinearLayout buttons = ui.put(panel, ui.row());
-        ui.add(buttons, ui.button("Отмена", SOFT, WHITE, d::dismiss), 0, 48, 1);
+        ui.add(
+                buttons,
+                ui.button(host.getString(R.string.screen_cancel), SOFT, WHITE, d::dismiss),
+                0,
+                48,
+                1);
         ui.gap(buttons, 8);
         EditText check = typed;
         TextView ok =
@@ -490,15 +510,19 @@ final class AppPanel {
                     try {
                         if (app == null) {
                             granted = Applications.requestRoot();
-                            outcome = granted ? "Режим root включён." : "Доступ root не получен.";
+                            outcome =
+                                    host.getString(
+                                            granted
+                                                    ? R.string.apps_root_granted
+                                                    : R.string.apps_root_denied);
                         } else {
                             Applications.uninstallRoot(host, app);
-                            outcome = "Приложение удалено из текущего профиля.";
+                            outcome = host.getString(R.string.apps_uninstalled);
                         }
-                    } catch (IOException error) {
-                        outcome = error.getMessage();
-                    } catch (RuntimeException error) {
-                        outcome = "Не удалось выполнить операцию root.";
+                    } catch (Applications.OperationError error) {
+                        outcome = host.getString(error.messageId);
+                    } catch (IOException | RuntimeException error) {
+                        outcome = host.getString(R.string.apps_root_failed);
                     }
                     String result = outcome;
                     boolean allowed = granted;
@@ -522,7 +546,7 @@ final class AppPanel {
     }
 
     boolean pending() {
-        if (busy) message("Дождитесь ответа root.");
+        if (busy) message(host.getString(R.string.apps_wait_root));
         return busy;
     }
 

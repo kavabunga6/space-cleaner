@@ -112,11 +112,11 @@ fn parse_mount(entry: &libc::statfs) -> Option<Mount> {
 
 fn label(path: &str) -> &str {
     match path {
-        "/" => "Системный диск",
+        "/" => tr!("Системный диск", "System drive"),
         #[cfg(target_os = "macos")]
-        "/System/Volumes/Data" => "Данные",
+        "/System/Volumes/Data" => tr!("Данные", "Data"),
         #[cfg(target_os = "linux")]
-        "/home" => "Домашние папки",
+        "/home" => tr!("Домашние папки", "Home folders"),
         _ => path.rsplit('/').next().unwrap_or(path),
     }
 }

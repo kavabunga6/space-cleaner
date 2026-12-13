@@ -79,7 +79,7 @@ final class StartupFolders implements AutoCloseable {
                                     if (active != signal) return;
                                     rows.clear();
                                     draw();
-                                    host.report("Не удалось проверить доступ к папкам");
+                                    host.report(host.getString(R.string.storage_verify_failed));
                                 });
                         return;
                     }
@@ -118,7 +118,7 @@ final class StartupFolders implements AutoCloseable {
         container.removeAllViews();
         if (rows.isEmpty()) return;
         ui.gap(container, 18);
-        ui.put(container, ui.text("Мои папки", 19, WHITE, true));
+        ui.put(container, ui.text(host.getString(R.string.storage_my_folders), 19, WHITE, true));
         for (Row row : rows) {
             ui.gap(container, 9);
             LinearLayout panel = ui.put(container, ui.row());
@@ -141,14 +141,13 @@ final class StartupFolders implements AutoCloseable {
             FolderActivity.Summary s = row.summary;
             String label =
                     !row.done
-                            ? "Подсчёт…"
+                            ? host.getString(R.string.storage_loading)
                             : s == null
-                                    ? "Проверьте доступ"
-                                    : "Файлов "
-                                            + count(s.files)
-                                            + (s.skipped > 0
-                                                    ? " · Пропущено " + count(s.skipped)
-                                                    : "");
+                                    ? host.getString(R.string.storage_verify)
+                                    : FolderActivity.withSkipped(
+                                            host,
+                                            FolderActivity.fileCount(host, s.files),
+                                            s.skipped);
             ui.put(
                     detail,
                     ui.text(
@@ -164,7 +163,7 @@ final class StartupFolders implements AutoCloseable {
                     panel,
                     ui.action(
                             R.drawable.ic_close,
-                            "Отключить папку " + row.title(),
+                            host.getString(R.string.storage_disconnect_action, row.title()),
                             () -> confirmForget(row)),
                     46,
                     46);
@@ -174,14 +173,12 @@ final class StartupFolders implements AutoCloseable {
     private void confirmForget(Row row) {
         LinearLayout box = ui.col();
         Dialog dialog = host.panel(box);
-        ui.put(box, ui.text("Отключить папку?", 20, WHITE, true));
+        ui.put(box, ui.text(host.getString(R.string.storage_disconnect_title), 20, WHITE, true));
         ui.gap(box, 12);
         ui.put(
                 box,
                 ui.text(
-                        "Space Cleaner забудет доступ к папке «"
-                                + row.title()
-                                + "». Файлы останутся на месте. Фото и видео могут быть доступны через медиатеку.",
+                        host.getString(R.string.storage_disconnect_message, row.title()),
                         15,
                         MUTED,
                         false));
@@ -189,7 +186,7 @@ final class StartupFolders implements AutoCloseable {
         ui.put(
                 box,
                 ui.button(
-                        "Отключить",
+                        host.getString(R.string.storage_disconnect),
                         MINT,
                         BG,
                         () -> {
@@ -202,12 +199,12 @@ final class StartupFolders implements AutoCloseable {
                                                         : 0);
                                 resolver.releasePersistableUriPermission(row.grant.getUri(), flags);
                             } catch (SecurityException unavailable) {
-                                host.report("Проверьте разрешения в настройках Android");
+                                host.report(host.getString(R.string.storage_permission_hint));
                             }
                             refresh();
                         }));
         ui.gap(box, 6);
-        ui.put(box, ui.button("Отмена", 0, MUTED, dialog::dismiss));
+        ui.put(box, ui.button(host.getString(R.string.folder_cancel), 0, MUTED, dialog::dismiss));
         dialog.show();
     }
 

@@ -171,63 +171,101 @@ fn at_or_above_mount(path: &Path, mounts: &HashSet<String>) -> bool {
 }
 
 fn checked_metadata(path: &Path) -> Result<fs::Metadata, String> {
-    let inaccessible = |e| format!("Не удалось проверить «{}». {e}", path.display());
+    let inaccessible = |e| {
+        tr_format!(
+            "Не удалось проверить «{}». {e}",
+            "Could not check “{}”. {e}",
+            path.display()
+        )
+    };
     let mut prefix = PathBuf::new();
     let mut parent_device = None;
     for part in path.components() {
         prefix.push(part);
         let meta = fs::symlink_metadata(&prefix).map_err(inaccessible)?;
         if meta.is_symlink() {
-            return Err(format!("Путь проходит через ссылку — {}", prefix.display()));
+            return Err(tr_format!(
+                "Путь проходит через ссылку — {}",
+                "The path passes through a link — {}",
+                prefix.display()
+            ));
         }
         if prefix == path {
             if !meta.is_dir() && !meta.is_file() {
-                return Err("Для очистки доступны только обычные файлы и папки.".into());
+                return Err(tr!(
+                    "Для очистки доступны только обычные файлы и папки.",
+                    "Only regular files and folders can be cleaned up."
+                )
+                .into());
             }
             if Some(meta.dev()) != parent_device {
-                return Err("Корень тома защищён от очистки.".into());
+                return Err(tr!(
+                    "Корень тома защищён от очистки.",
+                    "The volume root is protected from cleanup."
+                )
+                .into());
             }
             // SAFETY: geteuid reads the effective user ID, with no pointer arguments.
             let uid = unsafe { libc::geteuid() };
             if uid == 0 || meta.uid() != uid {
-                return Err(
-                    "Для очистки выберите собственные файлы и запустите приложение без прав root."
-                        .into(),
-                );
+                return Err(tr!(
+                    "Для очистки выберите собственные файлы и запустите приложение без прав root.",
+                    "Select files you own and run the app without root privileges."
+                )
+                .into());
             }
             let actual = fs::canonicalize(path).map_err(inaccessible)?;
             if actual.to_str().map(public_name) != path.to_str().map(public_name) {
-                return Err("Адрес объекта изменился. Повторите анализ.".into());
+                return Err(tr!(
+                    "Адрес объекта изменился. Повторите анализ.",
+                    "The item location changed. Scan again."
+                )
+                .into());
             }
             return Ok(meta);
         }
         parent_device = Some(meta.dev());
     }
-    Err("Пустой путь.".into())
+    Err(tr!("Пустой путь.", "Empty path.").into())
 }
 
 fn inspect<'a>(
     path: &'a Path,
     mounts: &HashSet<String>,
 ) -> Result<(&'a Path, fs::Metadata), String> {
-    let raw = path.to_str().ok_or("Недопустимая кодировка пути.")?;
+    let raw = path.to_str().ok_or(tr!(
+        "Недопустимая кодировка пути.",
+        "Invalid path encoding."
+    ))?;
     if blocked(raw) {
-        return Err(format!("Объект защищён от очистки — {raw}"));
+        return Err(tr_format!(
+            "Объект защищён от очистки — {raw}",
+            "This item is protected from cleanup — {raw}"
+        ));
     }
     let visible = Path::new(public_name(raw));
     if mounts.is_empty() {
-        return Err("Не удалось проверить подключённые тома. Очистка остановлена.".into());
+        return Err(tr!(
+            "Не удалось проверить подключённые тома. Очистка остановлена.",
+            "Could not check mounted volumes. Cleanup stopped."
+        )
+        .into());
     }
     if at_or_above_mount(visible, mounts) {
-        return Err(format!(
-            "Нельзя переместить том или папку с точкой подключения — {raw}"
+        return Err(tr_format!(
+            "Нельзя переместить том или папку с точкой подключения — {raw}",
+            "Cannot move a volume or a folder with a mount point — {raw}"
         ));
     }
     let meta = checked_metadata(path)?;
     if visible != path {
         let alias = checked_metadata(visible)?;
         if !crate::service::same_file(&alias, &meta) {
-            return Err("Адрес объекта изменился. Повторите анализ.".into());
+            return Err(tr!(
+                "Адрес объекта изменился. Повторите анализ.",
+                "The item location changed. Scan again."
+            )
+            .into());
         }
         return Ok((visible, alias));
     }
@@ -262,7 +300,7 @@ pub fn recycle(
     done: &AtomicU64,
 ) -> Result<(), String> {
     if paths.is_empty() {
-        return Err("Выберите хотя бы один объект.".into());
+        return Err(tr!("Выберите хотя бы один объект.", "Select at least one item.").into());
     }
     let mounts = volumes::mount_points();
     let mut skipped = 0;
@@ -270,7 +308,11 @@ pub fn recycle(
     for (source, expected) in paths {
         let result = inspect(source, &mounts).and_then(|(path, current)| {
             if !crate::service::same_file(&current, expected) {
-                return Err("Объект изменился. Повторите анализ.".into());
+                return Err(tr!(
+                    "Объект изменился. Повторите анализ.",
+                    "The item changed. Scan again."
+                )
+                .into());
             }
             move_to_trash(path)
         });
@@ -287,8 +329,9 @@ pub fn recycle(
         done.fetch_add(1, Ordering::Relaxed);
     }
     if skipped > 0 {
-        return Err(format!(
+        return Err(tr_format!(
             "В Корзину перемещено {} из {}. Пропущено {skipped}. {first_error}",
+            "Moved {} of {} to the Trash. Skipped {skipped}. {first_error}",
             paths.len() - skipped,
             paths.len()
         ));

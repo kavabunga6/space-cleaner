@@ -59,7 +59,19 @@ impl Progress {
 
     pub fn preview(&self) -> Value {
         let top = self.top.lock().unwrap();
-        let mut values: Vec<_> = top.values().collect();
+        // ID zero represents loose files at the root. Resolve its label at
+        // poll time so switching languages never rewrites directory names.
+        let mut values: Vec<_> = top
+            .iter()
+            .map(|(&id, (name, bytes))| {
+                let label = if id == 0 {
+                    tr!("Файлы в корне", "Files in the root")
+                } else {
+                    name.as_str()
+                };
+                (label, *bytes)
+            })
+            .collect();
         if values.len() > 5 {
             values.select_nth_unstable_by_key(5, |v| std::cmp::Reverse(v.1));
             values.truncate(5);
@@ -366,7 +378,7 @@ impl Index {
         // Parent IDs always precede their children, independent of worker order.
         for i in (1..self.entries.len()).rev() {
             if i % 16384 == 0 && progress.is_some_and(|p| p.cancel.load(Relaxed)) {
-                return Err(CANCELLED.into());
+                return Err(cancelled().into());
             }
             let e = self.entries[i];
             let (files, skipped) = if e.kind >= FOLDER {
@@ -400,8 +412,15 @@ fn signature(name: &str) -> u64 {
     }
 }
 
-const CANCELLED: &str = "Сканирование отменено";
-const TOO_LARGE: &str = "Индекс слишком велик. Выберите папку меньшего размера.";
+fn cancelled() -> &'static str {
+    tr!("Сканирование отменено", "Scan canceled")
+}
+fn too_large() -> &'static str {
+    tr!(
+        "Индекс слишком велик. Выберите папку меньшего размера.",
+        "The index is too large. Select a smaller folder."
+    )
+}
 
 #[derive(Default)]
 struct State {
@@ -417,7 +436,7 @@ impl State {
         if index.names.len() + batch.names.len() > u32::MAX as usize
             || index.entries.len() + batch.entries.len() >= FOLDER as usize
         {
-            return Err(TOO_LARGE.into());
+            return Err(too_large().into());
         }
         let first = index.entries.len() as u32;
         let dir = &mut index.dirs[(index.entries[id as usize].kind - FOLDER) as usize];
@@ -442,7 +461,7 @@ impl State {
 
 pub fn scan(root: &Path, progress: &Progress) -> Result<Index, String> {
     if progress.cancel.load(Relaxed) {
-        return Err(CANCELLED.into());
+        return Err(cancelled().into());
     }
     let root = path::absolute(root).map_err(|e| e.to_string())?;
     // Drop trailing separators before lstat so "link/" cannot follow a link.
@@ -451,11 +470,17 @@ pub fn scan(root: &Path, progress: &Progress) -> Result<Index, String> {
     let meta = fs::symlink_metadata(&root).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err("Выберите обычную папку или диск без перенаправления.".into());
+        return Err(tr!(
+            "Выберите обычную папку или диск без перенаправления.",
+            "Choose a folder or drive that is not redirected."
+        )
+        .into());
     }
     #[cfg(unix)]
     let root = unix::root_path(&root, &meta)?;
-    let names = root.to_str().ok_or("Недопустимый путь.")?;
+    let names = root
+        .to_str()
+        .ok_or(tr!("Недопустимый путь.", "Invalid path."))?;
     #[cfg(windows)]
     let names = names.replace('/', "\\");
     let mut state = State::default();
@@ -484,17 +509,20 @@ pub fn scan(root: &Path, progress: &Progress) -> Result<Index, String> {
     let workers = thread::available_parallelism()
         .map_or(6, usize::from)
         .clamp(2, 12);
+    let language = crate::i18n::Language::current();
     thread::scope(|scope| {
         let (shared_ref, wake_ref, policy_ref) = (&shared, &wake, &policy);
         for i in 1..workers {
             let breadth_first = i % 4 == 0;
-            scope.spawn(move || worker(shared_ref, wake_ref, progress, policy_ref, breadth_first));
+            scope.spawn(move || {
+                language.with(|| worker(shared_ref, wake_ref, progress, policy_ref, breadth_first))
+            });
         }
         worker(&shared, &wake, progress, &policy, true);
     });
     let mut state = shared.into_inner().unwrap();
     if progress.cancel.load(Relaxed) {
-        return Err(CANCELLED.into());
+        return Err(cancelled().into());
     }
     if let Some(error) = state.error {
         return Err(error);
@@ -551,10 +579,13 @@ fn worker(
             }
             progress.record(first, state.index.name(first), batch.summary.bytes());
         } else if id == 0 {
-            progress.record(0, "Файлы в корне", batch.summary.bytes());
+            progress.record(0, "", batch.summary.bytes());
         }
         if let (0, Err(e)) = (id, result) {
-            state.error = Some(format!("Не удалось прочитать {path} — {e}"));
+            state.error = Some(tr_format!(
+                "Не удалось прочитать {path} — {e}",
+                "Could not read {path} — {e}"
+            ));
             continue;
         }
         let added = batch.summary.dirs;

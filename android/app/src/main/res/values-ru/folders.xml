@@ -1,0 +1,134 @@
+<resources>
+    <string name="folder_access_denied">Нет доступа к папке. Выберите её заново.</string>
+    <string name="folder_access_expired">Истёк срок доступа к папке</string>
+    <string name="folder_access_off">Доступ к файлам отключён</string>
+    <string name="folder_all_files">Все файлы</string>
+    <string name="folder_all_files_action">Выбрать все доступные для удаления файлы в этой папке</string>
+    <string name="folder_analysis">Анализ папки</string>
+    <string name="folder_back">Назад</string>
+    <string name="folder_cancel">Отмена</string>
+    <string name="folder_check_permission">Не удалось прочитать папку. Проверьте доступ.</string>
+    <string name="folder_checked">Выбрано</string>
+    <string name="folder_checking">Проверяем файл…</string>
+    <string name="folder_choose_again">Папка недоступна. Выберите её заново.</string>
+    <string name="folder_choose_another">Выбрать другую папку</string>
+    <string name="folder_choose_to_scan">Выберите папку для анализа</string>
+    <string name="folder_chosen">Выбранная папка</string>
+    <string name="folder_clear_selection">Снять выделение</string>
+    <string name="folder_close">Закрыть</string>
+    <string name="folder_confirm_delete">Удалить навсегда?</string>
+    <string name="folder_date_format">dd.MM.yyyy HH:mm</string>
+    <string name="folder_delete">Удалить…</string>
+    <string name="folder_delete_failed">Файл изменился или удаление недоступно.</string>
+    <string name="folder_delete_permanently">Удалить навсегда</string>
+    <string name="folder_deleted">Файл удалён</string>
+    <string name="folder_deleted_files">Удалено %1$d из %2$d</string>
+    <string name="folder_empty">Нет доступных файлов</string>
+    <string name="folder_files_only">Только файлы</string>
+    <string name="folder_found">Найдено файлов · %1$d</string>
+    <string name="folder_info">Сведения о файле</string>
+    <string name="folder_limited_access">Доступ только к выбранной папке</string>
+    <string name="folder_nothing_to_delete">В этой папке нет файлов, доступных для удаления.</string>
+    <string name="folder_open_failed">Не удалось открыть этот файл.</string>
+    <string name="folder_open_in_app">Открыть в приложении</string>
+    <string name="folder_opening">Открываем файл…</string>
+    <string name="folder_order">%1$s %2$s</string>
+    <string name="folder_partial">Частично · %1$s</string>
+    <string name="folder_picker_unavailable">Системный выбор папки недоступен.</string>
+    <string name="folder_pin">Закрепить на обзоре</string>
+    <string name="folder_pin_success">Папка закреплена на обзоре</string>
+    <string name="folder_pinned">Закреплено</string>
+    <string name="folder_read_only">Чтение</string>
+    <string name="folder_reading">Читаем размеры файлов…</string>
+    <string name="folder_refresh">Обновить эту папку</string>
+    <string name="folder_removing">Удаление · %1$d из %2$d</string>
+    <string name="folder_scanning">Сканирование…</string>
+    <string name="folder_selected">Выбрано %1$d</string>
+    <string name="folder_sort">Сортировка</string>
+    <string name="folder_sort_ascending">От А до Я</string>
+    <string name="folder_sort_date">По дате</string>
+    <string name="folder_sort_descending">От Я до А</string>
+    <string name="folder_sort_earliest">Сначала старые</string>
+    <string name="folder_sort_largest">Сначала большие</string>
+    <string name="folder_sort_latest">Сначала новые</string>
+    <string name="folder_sort_modified">По дате изменения</string>
+    <string name="folder_sort_name">По имени</string>
+    <string name="folder_sort_size">По размеру</string>
+    <string name="folder_sort_smallest">Сначала маленькие</string>
+    <string name="folder_sort_state">Сортировка. %1$s</string>
+    <string name="folder_stop">Остановить</string>
+    <string name="folder_storage">Хранилище</string>
+    <string name="folder_temporary">Доступ к этой папке действует только в текущем сеансе.</string>
+    <string name="folder_totals">%1$s · %2$s</string>
+    <string name="folder_unavailable">Папка недоступна</string>
+    <string name="folder_unchecked">Не выбрано</string>
+    <string name="folder_unknown_date">Дата неизвестна</string>
+    <string name="folder_unknown_size">Размер неизвестен</string>
+    <string name="folder_unpin">Открепить с обзора</string>
+    <string name="folder_unpin_success">Папка откреплена</string>
+    <string name="folder_view_only">\nДля этого файла доступен только просмотр.</string>
+    <string name="folder_warning">Удаление без Корзины. Отменить это действие нельзя.</string>
+    <string name="folder_with_skipped">%1$s · Пропущено\u00a0%2$s</string>
+
+    <string name="storage_access">Доступ</string>
+    <string name="storage_access_disabled">Доступ к хранилищу отключён</string>
+    <string name="storage_add_folder">Добавить папку</string>
+    <string name="storage_add_hint">Откройте накопитель, перейдите в нужную папку и нажмите на булавку вверху, чтобы закрепить её на обзоре.</string>
+    <string name="storage_all_files_hint">Чтобы открыть «Загрузки» и корень накопителя, включите для Space Cleaner «Доступ ко всем файлам» в настройках Android.</string>
+    <string name="storage_calculating">Считаем размеры…</string>
+    <string name="storage_check_drives">Проверить накопители</string>
+    <string name="storage_choose_app">Выберите Space Cleaner в списке приложений</string>
+    <string name="storage_choose_one">Выбрать одну папку</string>
+    <string name="storage_description">Загрузки, документы и вся общая память</string>
+    <string name="storage_disconnect">Отключить</string>
+    <string name="storage_disconnect_action">Отключить папку %1$s</string>
+    <string name="storage_disconnect_message">Space Cleaner забудет доступ к папке «%1$s». Файлы останутся на месте. Фото и видео могут быть доступны через медиатеку.</string>
+    <string name="storage_disconnect_title">Отключить папку?</string>
+    <string name="storage_enable">Открыть доступ к папкам</string>
+    <string name="storage_expected_dir">Требуется папка</string>
+    <string name="storage_expected_file">Требуется файл</string>
+    <string name="storage_file_changed">Файл изменился</string>
+    <string name="storage_find_access">В настройках Android найдите «Доступ ко всем файлам» и выберите Space Cleaner</string>
+    <string name="storage_finding_drives">Ищем накопители…</string>
+    <string name="storage_folder_access">Доступ к папкам</string>
+    <string name="storage_grant_hint">Разрешение даёт чтение и запись в общей памяти. Анализ выполняется на устройстве. Удаление требует подтверждения.</string>
+    <string name="storage_limited_hint">Без разрешения можно выбрать отдельную папку. Закрытые данные других приложений останутся недоступны в обоих режимах.</string>
+    <string name="storage_loading">Подсчёт…</string>
+    <string name="storage_missing">Недоступна · Открепить</string>
+    <string name="storage_my_folders">Мои папки</string>
+    <string name="storage_no_provider">Нет поставщика медиафайлов для этого накопителя</string>
+    <string name="storage_not_indexed">Файл ещё не проиндексирован</string>
+    <string name="storage_open_settings">Открыть настройки</string>
+    <string name="storage_permission_hint">Проверьте разрешения в настройках Android</string>
+    <string name="storage_phone">Память телефона</string>
+    <string name="storage_picker">Системный выбор</string>
+    <string name="storage_picker_hint">Для других источников доступен системный выбор. В нём Android блокирует корень и «Загрузки».</string>
+    <string name="storage_pin_hint">Откройте накопитель и закрепите нужную папку значком булавки.</string>
+    <string name="storage_retry">Не удалось прочитать. Повторить</string>
+    <string name="storage_revoked">Доступ отозван</string>
+    <string name="storage_shared">Общая память</string>
+    <string name="storage_unavailable">Хранилище недоступно</string>
+    <string name="storage_verify">Проверьте доступ</string>
+    <string name="storage_verify_failed">Не удалось проверить доступ к папкам</string>
+
+    <plurals name="folder_files">
+        <item quantity="one">%1$s\u00a0файл</item>
+        <item quantity="few">%1$s\u00a0файла</item>
+        <item quantity="many">%1$s\u00a0файлов</item>
+        <item quantity="other">%1$s\u00a0файла</item>
+    </plurals>
+    <plurals name="folder_directories">
+        <item quantity="one">%1$s\u00a0папка</item>
+        <item quantity="few">%1$s\u00a0папки</item>
+        <item quantity="many">%1$s\u00a0папок</item>
+        <item quantity="other">%1$s\u00a0папки</item>
+    </plurals>
+    <string-array name="folder_size_units">
+        <item>Б</item>
+        <item>КБ</item>
+        <item>МБ</item>
+        <item>ГБ</item>
+        <item>ТБ</item>
+        <item>ПБ</item>
+    </string-array>
+</resources>

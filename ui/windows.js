@@ -1,6 +1,74 @@
 // Compiled into Windows builds only.
-Object.assign(titles,{programs:'Программы',menu:'Контекстное меню'});
-states.removed='Удалён';
+Object.assign(messages, {
+  uninstallShort: ["Удалить", "Uninstall"],
+  menuTitle: ["Контекстное меню", "Context menu"],
+  broken: ["Проблема", "Issue"],
+  unknown: ["Не проверено", "Unverified"],
+  ok: ["Доступен", "Available"],
+  disabled: ["Отключён", "Disabled"],
+  removed: ["Удалён", "Removed"],
+  programsRefreshFailed: ["Не удалось обновить список программ.", "Could not refresh the program list."],
+  installedApps: ["Установленные приложения Windows", "Installed Windows apps"],
+  commands: ["Команды и расширения Проводника", "File Explorer commands and extensions"],
+  windowsSettings: ["Параметры Windows", "Windows Settings"],
+  check: ["Проверить", "Check"],
+  noPublisher: ["Издатель неизвестен", "Unknown publisher"],
+  noBackups: ["Здесь появятся резервные копии удалённых пунктов", "Backups of removed menu items will appear here"],
+  noEntries: ["Нет подходящих записей", "No matching entries"],
+  inWindows: ["В Windows", "Settings"],
+  uninstall: ["Удалить программу", "Uninstall"],
+  restore: ["Вернуть", "Restore"],
+  enable: ["Включить", "Enable"],
+  disable: ["Отключить", "Disable"],
+  learn: ["Подробнее", "Details"],
+  removeItem: ["Удалить пункт", "Remove item"],
+  locked: ["Удаление защищено", "Protected from removal"],
+  remove: ["Удалить", "Remove"],
+  registryLoading: ["Читаем реестр…", "Reading registry…"],
+  sort: ["Сортировка", "Sort by"],
+  bySize: ["По размеру", "By size"],
+  byName: ["По имени", "By name"],
+  byInstallDate: ["По дате установки", "By install date"],
+  all: ["Все", "All"],
+  issues: ["Проблемы", "Issues"],
+  disabledTab: ["Отключённые", "Disabled"],
+  unknownTab: ["Не проверены", "Unverified"],
+  removedTab: ["Удалённые", "Removed"],
+  nameOrPublisher: ["Название или издатель", "Name or publisher"],
+  nameOrPath: ["Название или путь", "Name or path"],
+  selectAvailable: ["Выбрать все доступные пункты", "Select all available items"],
+  itemName: ["Название", "Name"],
+  version: ["Версия", "Version"],
+  installed: ["Установлено", "Installed"],
+  location: ["Расположение", "Location"],
+  status: ["Статус", "Status"],
+  programsNote: ["Размер указан установщиком. Для части приложений удаление доступно через параметры Windows.", "The installer reports the size. Some apps can only be uninstalled in Windows Settings."],
+  menuNote: ["Нажмите на название, чтобы проверить путь. Копии удалённых пунктов доступны во вкладке «Удалённые».", "Click a name to check its path. Find backups of removed items in the Removed tab."],
+  publisher: ["Издатель", "Publisher"],
+  installation: ["Установка", "Installed"],
+  uninstaller: ["Удаление", "Uninstaller"],
+  state: ["Состояние", "State"],
+  menu: ["Меню", "Menu"],
+  verification: ["Проверка", "Check"],
+  target: ["Цель", "Target"],
+  registry: ["Реестр", "Registry"],
+  done: ["Готово", "Done"],
+  restoreFull: ["Восстановить", "Restore"],
+  uninstallPrompt: ["Удалить «{0}»? Программа может удалиться без дополнительных окон.", "Uninstall “{0}”? The app may be removed without any further prompts."],
+  removePrompt: ["Пункты исчезнут из меню Проводника. Перед удалением сохраним резервные копии. Файлы программ останутся на диске.", "These items will disappear from File Explorer menus. Space Cleaner will back them up first. Program files will stay on disk."],
+  restorePrompt: ["Будут восстановлены исходные записи и их состояние. Существующие записи не заменяются.", "The original entries and their states will be restored. Existing entries will be kept."],
+  togglePrompt: ["Изменится видимость выбранных пунктов в Проводнике.", "This changes which items appear in File Explorer."],
+  toggleExtension: ["Переключение расширения затронет все связанные с ним меню пользователя.", "Toggling an extension affects every menu that uses it for this user."],
+  editExtension: ["Для расширений будут изменены все перечисленные расположения.", "Changes to extensions apply to all listed locations."],
+  adminNote: ["Системные записи влияют на всех пользователей и могут потребовать прав администратора.", "System entries affect all users and may require administrator privileges."],
+  progress: ["Обработано {0} из {1}", "Processed {0} of {1}"],
+  changeFailed: ["Не удалось изменить следующие пункты", "Could not change the following items"],
+  processedMenu: ["Обработано пунктов — {0}. Может потребоваться перезапуск Проводника.", "Processed {0}. You may need to restart File Explorer."],
+});
+function setWindowsLabels() {
+  Object.assign(titles,{programs:tr('programs'),menu:tr('menuTitle')});
+  states=Object.fromEntries(['broken','unknown','ok','disabled','removed'].map(k=>[k,tr(k)]));
+}
 const menuSelection=new Set();
 let visibleMenu=[];
 
@@ -45,7 +113,7 @@ async function refreshPrograms(){
       box.querySelector(`[data-index="${index}"] [data-act="${action}"]`)?.focus({preventScroll:true});
     }
   }catch(e){
-    if(ticket===view)notify('Не удалось обновить список программ. '+e.message,true);
+    if(ticket===view)notify(tr('programsRefreshFailed')+' '+e.message,true);
   }finally{
     programsReading=false;
     scheduleProgramRead();
@@ -53,8 +121,13 @@ async function refreshPrograms(){
 }
 function systemHeader(){
   const apps=page==='programs';
-  const status=apps?'Установленные приложения Windows':'Команды и расширения Проводника';
-  return {status,actions:(apps?btn('appsSettings','external','Параметры Windows'):'')+btn('reload','refresh',apps?'Обновить':'Проверить','primary')};
+  const status=apps?tr('installedApps'):tr('commands');
+  return {status,actions:(apps?btn('appsSettings','external',tr('windowsSettings')):'')+btn('reload','refresh',apps?tr('refresh'):tr('check'),'primary')};
+}
+function installedDate(value) {
+  if(!value)return '—';
+  const date=new Date(value+'T00:00:00');
+  return Number.isNaN(date.getTime()) ? esc(value) : date.toLocaleDateString(locale);
 }
 function searchSystem(){
   if(!systemRows)return;
@@ -63,24 +136,24 @@ function searchSystem(){
   const rows=systemRows.map((r,i)=>({...r,i})).filter(row=>
     (sysFilter==='all'?row.state!=='removed':row.state===sysFilter)&&
     [row.name,row.publisher,row.version,row.scope,row.target,row.registry].some(v=>v?.toLowerCase().includes(needle)));
-  if(programs)rows.sort((a,b)=>sysSort==='size'?b.size-a.size:sysSort==='date'?b.installed.localeCompare(a.installed):a.name.localeCompare(b.name,'ru'));
+  if(programs)rows.sort((a,b)=>sysSort==='size'?b.size-a.size:sysSort==='date'?b.installed.localeCompare(a.installed):a.name.localeCompare(b.name,locale));
   $('#count').textContent=num(rows.length);
   $('#sys-list').innerHTML=rows.map(r=>{
     const col=colors[(r.name.charCodeAt(0)||0)%colors.length];
     const label=`<button class="sys-label" data-act="systemDetail"><i style="--color:${col}">${programs?esc(r.name.charAt(0).toUpperCase()):icon('menu')}</i>
-      <span>${text(r.name)}<small>${text(programs?r.publisher||'Издатель неизвестен':r.target||r.registry)}</small></span></button>`;
-    if(programs)return `<div class="sys-row" data-index="${r.i}">${label}${text(r.version||'—')}<span class="installed">${r.installed?r.installed.split('-').reverse().join('.'):'—'}</span><span>${r.size?bytes(r.size):'—'}</span>${programAction(r)}</div>`;
-    const check=`<input type="checkbox" aria-label="Выбрать ${esc(r.name)}" data-menu-id="${esc(r.id)}" ${selectable(r)?'':'disabled'}>`;
+      <span>${text(r.name)}<small>${text(programs?r.publisher||tr('noPublisher'):r.target||r.registry)}</small></span></button>`;
+    if(programs)return `<div class="sys-row" data-index="${r.i}">${label}${text(r.version||'—')}<span class="installed">${installedDate(r.installed)}</span><span>${r.size?bytes(r.size):'—'}</span>${programAction(r)}</div>`;
+    const check=`<input type="checkbox" aria-label="${tr('select',esc(r.name))}" data-menu-id="${esc(r.id)}" ${selectable(r)?'':'disabled'}>`;
     return `<div class="sys-row" data-index="${r.i}"><div class="entry-name">${check}${label}</div>${text(r.scope)}<span class="badge ${r.state}" title="${esc(r.detail)}">${states[r.state]}</span>${menuAction(r)}</div>`;
-  }).join('')||empty(sysFilter==='removed'?'Здесь появятся резервные копии удалённых пунктов':'Нет подходящих записей');
+  }).join('')||empty(sysFilter==='removed'?tr('noBackups'):tr('noEntries'));
   if(!programs){visibleMenu=rows.filter(selectable);updateMenuSelection()}
 }
-const programAction=r=>r.method==='settings'?btn('uninstall','external','В Windows','small'):btn('uninstall','trash','Удалить','small');
+const programAction=r=>r.method==='settings'?btn('uninstall','external',tr('inWindows'),'small'):btn('uninstall','trash',tr('uninstallShort'),'small');
 const selectable=r=>r.canToggle||r.canRemove||r.state==='removed';
 function menuAction(r){
-  if(r.state==='removed')return btn('restoreMenu','refresh','Вернуть','small');
-  const toggle=r.canToggle?(r.state==='disabled'?btn('change','check','Включить','small'):btn('change','x','Отключить','small')):btn('systemDetail','info','Подробнее','small');
-  return `<div class="entry-actions">${toggle}${ib('removeMenu','trash',r.canRemove?'Удалить пункт':'Удаление защищено',r.canRemove?'':'disabled')}</div>`;
+  if(r.state==='removed')return btn('restoreMenu','refresh',tr('restore'),'small');
+  const toggle=r.canToggle?(r.state==='disabled'?btn('change','check',tr('enable'),'small'):btn('change','x',tr('disable'),'small')):btn('systemDetail','info',tr('learn'),'small');
+  return `<div class="entry-actions">${toggle}${ib('removeMenu','trash',r.canRemove?tr('removeItem'):tr('locked'),r.canRemove?'':'disabled')}</div>`;
 }
 function toggleMenuSelection(el){
   const ids=el.id==='selectMenu'?visibleMenu.map(r=>r.id):[el.dataset.menuId];
@@ -96,31 +169,32 @@ function updateMenuSelection(){
   for(const check of $$('[data-menu-id]'))check.checked=menuSelection.has(check.dataset.menuId);
   const bar=$('#menu-selection');
   bar.hidden=!selectedRows.length;
-  const actions=sysFilter==='removed'?btn('restoreSelected','refresh','Вернуть','small'):[
-    selectedRows.some(r=>r.canToggle&&r.state!=='disabled')?btn('disableSelected','x','Отключить','small'):'',
-    selectedRows.some(r=>r.canToggle&&r.state==='disabled')?btn('enableSelected','check','Включить','small'):'',
-    selectedRows.some(r=>r.canRemove)?btn('removeSelected','trash','Удалить','red small'):''
+  const actions=sysFilter==='removed'?btn('restoreSelected','refresh',tr('restore'),'small'):[
+    selectedRows.some(r=>r.canToggle&&r.state!=='disabled')?btn('disableSelected','x',tr('disable'),'small'):'',
+    selectedRows.some(r=>r.canToggle&&r.state==='disabled')?btn('enableSelected','check',tr('enable'),'small'):'',
+    selectedRows.some(r=>r.canRemove)?btn('removeSelected','trash',tr('remove'),'red small'):''
   ].join('');
-  bar.innerHTML=`<span>Выбрано ${selectedRows.length}</span>${actions}`;
+  bar.innerHTML=`<span>${tr('selected',num(selectedRows.length))}</span>${actions}`;
 }
-async function renderSystem(){
+async function renderSystem(keepSelection=false){
   const ticket=view;
   clearTimeout(programTimer);programTimer=null;programsDirty=false;
-  systemRows=null;menuSelection.clear();
+  systemRows=null;
+  if(!keepSelection)menuSelection.clear();
   const programs=page==='programs';
-  $('#page').innerHTML='<div class="panel empty"><span class="spinner"></span>Читаем реестр…</div>';
+  $('#page').innerHTML=`<div class="panel empty"><span class="spinner"></span>${tr('registryLoading')}</div>`;
   try{
     const [list,saved]=await Promise.all([call(page),programs?[]:call('backups')]);
     if(ticket!==view)return;
     systemRows=[...list,...saved.map(r=>({...r,state:'removed'}))];
   }catch(e){if(ticket===view)$('#page').innerHTML=empty(e.message);return}
-  const controls=programs?`<label class="select"><select aria-label="Сортировка" id="sort">
-      ${Object.entries({size:'По размеру',name:'По имени',date:'По дате установки'}).map(([k,v])=>`<option value="${k}" ${sysSort===k?'selected':''}>${v}</option>`).join('')}
-    </select>${icon('down',16)}</label>`:`<div class="tabs">${Object.entries({all:'Все',broken:'Проблемы',disabled:'Отключённые',unknown:'Не проверены',removed:'Удалённые'}).map(([k,v])=>`<button data-act="sysFilter" data-key="${k}" aria-pressed="${sysFilter===k}">${v} ${systemRows.filter(r=>k==='all'?r.state!=='removed':r.state===k).length}</button>`).join('')}</div>`;
-  $('#page').innerHTML=`<section class="panel browser system ${page}"><div class="toolbar">${searchBox(programs?'Название или издатель':'Название или путь')}${controls}</div>
-    <div class="sys-row tree-head"><span>${programs?'':'<input id="selectMenu" type="checkbox" aria-label="Выбрать все доступные пункты" title="Выбрать все доступные пункты">'}Название <b id="count"></b></span>${programs?'<span>Версия</span><span class="installed">Установлено</span><span>Размер</span>':'<span>Расположение</span><span>Статус</span>'}</div>
+  const controls=programs?`<label class="select"><select aria-label="${tr('sort')}" id="sort">
+      ${Object.entries({size:tr('bySize'),name:tr('byName'),date:tr('byInstallDate')}).map(([k,v])=>`<option value="${k}" ${sysSort===k?'selected':''}>${v}</option>`).join('')}
+    </select>${icon('down',16)}</label>`:`<div class="tabs">${Object.entries({all:tr('all'),broken:tr('issues'),disabled:tr('disabledTab'),unknown:tr('unknownTab'),removed:tr('removedTab')}).map(([k,v])=>`<button data-act="sysFilter" data-key="${k}" aria-pressed="${sysFilter===k}">${v} ${systemRows.filter(r=>k==='all'?r.state!=='removed':r.state===k).length}</button>`).join('')}</div>`;
+  $('#page').innerHTML=`<section class="panel browser system ${page}"><div class="toolbar">${searchBox(programs?tr('nameOrPublisher'):tr('nameOrPath'))}${controls}</div>
+    <div class="sys-row tree-head"><span>${programs?'':`<input id="selectMenu" type="checkbox" aria-label="${tr('selectAvailable')}" title="${tr('selectAvailable')}">`}${tr('itemName')} <b id="count"></b></span>${programs?`<span>${tr('version')}</span><span class="installed">${tr('installed')}</span><span>${tr('size')}</span>`:`<span>${tr('location')}</span><span>${tr('status')}</span>`}</div>
     <div id="sys-list"></div><div id="menu-selection" hidden></div>
-    <footer>${icon('info',16)}${programs?'Размер указан установщиком. Для части приложений удаление доступно через параметры Windows.':'Нажмите на название, чтобы проверить путь. Копии удалённых пунктов доступны во вкладке «Удалённые».'}</footer>
+    <footer>${icon('info',16)}${programs?tr('programsNote'):tr('menuNote')}</footer>
   </section>`;
   searchSystem();
   scheduleProgramRead();
@@ -129,9 +203,9 @@ async function systemAction(act,idx){
   const row=systemRows[idx];
   if(act==='systemDetail'){
     const program=page==='programs';
-    const body=program?details([['Издатель',row.publisher],['Версия',row.version],['Размер',row.size?bytes(row.size):''],['Установка',row.installed],['Удаление',row.target]]):
-      details([['Состояние',states[row.state]],['Меню',row.scope],['Проверка',row.detail],['Цель',row.target],['Реестр',row.registry]]);
-    modal(row.name,body,`<div data-index="${idx}">${program?programAction(row):selectable(row)?menuAction(row):btn('close','check','Готово')}</div>`);
+    const body=program?details([[tr('publisher'),row.publisher],[tr('version'),row.version],[tr('size'),row.size?bytes(row.size):''],[tr('installation'),row.installed?installedDate(row.installed):''],[tr('uninstaller'),row.target]]):
+      details([[tr('state'),states[row.state]],[tr('menu'),row.scope],[tr('verification'),row.detail],[tr('target'),row.target],[tr('registry'),row.registry]]);
+    modal(row.name,body,`<div data-index="${idx}">${program?programAction(row):selectable(row)?menuAction(row):btn('close','check',tr('done'))}</div>`);
     return;
   }
   $('dialog').close();
@@ -141,15 +215,15 @@ async function systemAction(act,idx){
   const cmd=act==='uninstall'?'uninstall':act.startsWith('remove')?'removeMenu':act.startsWith('restore')?'restoreMenu':'toggleMenu';
   const items=list.filter(r=>cmd==='removeMenu'?r.canRemove:cmd==='toggleMenu'?r.canToggle&&(r.state==='disabled')!==disable:true);
   if(!items.length)return;
-  const label={removeMenu:'Удалить',restoreMenu:'Восстановить',toggleMenu:disable?'Отключить':'Включить',uninstall:'Удалить программу'}[cmd];
+  const label={removeMenu:tr('remove'),restoreMenu:tr('restoreFull'),toggleMenu:disable?tr('disable'):tr('enable'),uninstall:tr('uninstall')}[cmd];
   let info;
-  if(cmd==='uninstall')info=`Удалить «${row.name}»? Программа может удалиться без дополнительных окон.\n\n${row.target}`;
+  if(cmd==='uninstall')info=tr('uninstallPrompt',row.name)+'\n\n'+row.target;
   else {
-    info=cmd==='removeMenu'?'Пункты исчезнут из меню Проводника. Перед удалением сохраним резервные копии. Файлы программ останутся на диске.':
-      cmd==='restoreMenu'?'Будут восстановлены исходные записи и их состояние. Существующие записи не заменяются.':
-      'Изменится видимость выбранных пунктов в Проводнике.';
-    if(items.some(r=>r.kind==='com'))info+=cmd==='toggleMenu'?' Переключение расширения затронет все связанные с ним меню пользователя.':' Для расширений будут изменены все перечисленные расположения.';
-    if(items.some(r=>r.machine&&(r.kind!=='com'||cmd!=='toggleMenu')))info+=' Системные записи влияют на всех пользователей и могут потребовать прав администратора.';
+    info=cmd==='removeMenu'?tr('removePrompt'):
+      cmd==='restoreMenu'?tr('restorePrompt'):
+      tr('togglePrompt');
+    if(items.some(r=>r.kind==='com'))info+=cmd==='toggleMenu'?' '+tr('toggleExtension'):' '+tr('editExtension');
+    if(items.some(r=>r.machine&&(r.kind!=='com'||cmd!=='toggleMenu')))info+=' '+tr('adminNote');
     info+='\n\n'+items.map(r=>r.name+' · '+r.scope).join('\n');
   }
   if(!(cmd==='uninstall'&&row.method==='settings')&&!await ask(label+(cmd==='uninstall'?'':' · '+items.length),info,label,cmd==='removeMenu'||cmd==='uninstall'))return;
@@ -159,7 +233,7 @@ async function systemAction(act,idx){
   let msg='';
   try{
     for(const [i,r] of items.entries()){
-      job(`${label} · ${i+1} из ${items.length}`);
+      job(`${label} · ${i+1} ${tr('of')} ${items.length}`);
       try{msg=await call(cmd,{id:r.id,disabled:disable,confirmed:cmd})}
       catch(e){errors.push(r.name+' — '+e.message)}
     }
@@ -168,9 +242,9 @@ async function systemAction(act,idx){
       await renderSystem();
       if($('#sys-list'))$('#sys-list').scrollTop=scroll;
     }
-    if(errors.length&&items.length>1)modal(`Обработано ${items.length-errors.length} из ${items.length}`,`<p>Не удалось изменить следующие пункты</p><p class="question">${esc(errors.join('\n'))}</p>`,btn('close','check','Готово'));
+    if(errors.length&&items.length>1)modal(tr('progress',items.length-errors.length,items.length),`<p>${tr('changeFailed')}</p><p class="question">${esc(errors.join('\n'))}</p>`,btn('close','check',tr('done')));
     else if(errors.length)notify(errors[0],true);
-    else notify(items.length===1?msg:`Обработано пунктов — ${items.length}. Может потребоваться перезапуск Проводника.`);
+    else notify(items.length===1?msg:tr('processedMenu',items.length));
   }finally{
     finishJob();
     // Also cover a silent uninstall completing before the launch reply.

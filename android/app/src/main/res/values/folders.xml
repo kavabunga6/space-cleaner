@@ -1,7 +1,130 @@
 <resources>
-    <string name="folder_selected">Выбрано %1$d</string>
-    <string name="folder_found">Найдено файлов · %1$d</string>
-    <string name="folder_partial">%1$s · Частично</string>
-    <string name="folder_removing">Удаление · %1$d из %2$d</string>
+    <string name="folder_access_denied">Access denied. Choose the folder again.</string>
+    <string name="folder_access_expired">Folder access expired</string>
+    <string name="folder_access_off">File access is off</string>
+    <string name="folder_all_files">All files</string>
+    <string name="folder_all_files_action">Select all files that can be deleted in this folder</string>
+    <string name="folder_analysis">Folder analysis</string>
+    <string name="folder_back">Back</string>
+    <string name="folder_cancel">Cancel</string>
+    <string name="folder_check_permission">Unable to read this folder. Check access permissions.</string>
+    <string name="folder_checked">Selected</string>
+    <string name="folder_checking">Checking file…</string>
+    <string name="folder_choose_again">Folder unavailable. Choose it again.</string>
+    <string name="folder_choose_another">Choose another folder</string>
+    <string name="folder_choose_to_scan">Choose a folder to scan</string>
+    <string name="folder_chosen">Selected folder</string>
+    <string name="folder_clear_selection">Clear selection</string>
+    <string name="folder_close">Close</string>
+    <string name="folder_confirm_delete">Delete permanently?</string>
+    <string name="folder_date_format">yyyy-MM-dd HH:mm</string>
+    <string name="folder_delete">Delete…</string>
+    <string name="folder_delete_failed">The file changed or cannot be deleted.</string>
+    <string name="folder_delete_permanently">Delete permanently</string>
+    <string name="folder_deleted">File deleted</string>
+    <string name="folder_deleted_files">Deleted %1$d of %2$d</string>
+    <string name="folder_empty">No files available</string>
+    <string name="folder_files_only">Files only</string>
+    <string name="folder_found">Files found · %1$d</string>
+    <string name="folder_info">File details</string>
+    <string name="folder_limited_access">Access to this folder only</string>
+    <string name="folder_nothing_to_delete">No files in this folder can be deleted.</string>
+    <string name="folder_open_failed">Unable to open this file.</string>
+    <string name="folder_open_in_app">Open in app</string>
+    <string name="folder_opening">Opening file…</string>
     <string name="folder_order">%1$s %2$s</string>
+    <string name="folder_partial">Partial · %1$s</string>
+    <string name="folder_picker_unavailable">The system folder picker is unavailable.</string>
+    <string name="folder_pin">Pin to Overview</string>
+    <string name="folder_pin_success">Folder pinned to Overview</string>
+    <string name="folder_pinned">Pinned</string>
+    <string name="folder_read_only">Read only</string>
+    <string name="folder_reading">Reading file sizes…</string>
+    <string name="folder_refresh">Refresh this folder</string>
+    <string name="folder_removing">Deleting · %1$d of %2$d</string>
+    <string name="folder_scanning">Scanning…</string>
+    <string name="folder_selected">Selected · %1$d</string>
+    <string name="folder_sort">Sort by</string>
+    <string name="folder_sort_ascending">A to Z</string>
+    <string name="folder_sort_date">Date</string>
+    <string name="folder_sort_descending">Z to A</string>
+    <string name="folder_sort_earliest">Oldest first</string>
+    <string name="folder_sort_largest">Largest first</string>
+    <string name="folder_sort_latest">Newest first</string>
+    <string name="folder_sort_modified">Date modified</string>
+    <string name="folder_sort_name">Name</string>
+    <string name="folder_sort_size">Size</string>
+    <string name="folder_sort_smallest">Smallest first</string>
+    <string name="folder_sort_state">Sort order. %1$s</string>
+    <string name="folder_stop">Stop</string>
+    <string name="folder_storage">Storage</string>
+    <string name="folder_temporary">Access to this folder lasts only for this session.</string>
+    <string name="folder_totals">%1$s · %2$s</string>
+    <string name="folder_unavailable">Folder unavailable</string>
+    <string name="folder_unchecked">Not selected</string>
+    <string name="folder_unknown_date">Unknown date</string>
+    <string name="folder_unknown_size">Unknown size</string>
+    <string name="folder_unpin">Unpin from Overview</string>
+    <string name="folder_unpin_success">Folder unpinned</string>
+    <string name="folder_view_only">\nThis file is read-only.</string>
+    <string name="folder_warning">This bypasses the trash and cannot be undone.</string>
+    <string name="folder_with_skipped">%1$s · %2$s\u00a0skipped</string>
+
+    <string name="storage_access">Access</string>
+    <string name="storage_access_disabled">Storage access disabled</string>
+    <string name="storage_add_folder">Add folder</string>
+    <string name="storage_add_hint">Open a drive, browse to a folder and tap the pin at the top to add it to Overview.</string>
+    <string name="storage_all_files_hint">To open Downloads and the root of a drive, enable “All files access” for Space Cleaner in Android settings.</string>
+    <string name="storage_calculating">Calculating sizes…</string>
+    <string name="storage_check_drives">Check drives</string>
+    <string name="storage_choose_app">Select Space Cleaner in the app list</string>
+    <string name="storage_choose_one">Choose one folder</string>
+    <string name="storage_description">Downloads, documents and other shared files</string>
+    <string name="storage_disconnect">Disconnect</string>
+    <string name="storage_disconnect_action">Disconnect folder %1$s</string>
+    <string name="storage_disconnect_message">Space Cleaner will stop accessing “%1$s”. All files will stay in place. Photos and videos may still appear in the media library.</string>
+    <string name="storage_disconnect_title">Disconnect folder?</string>
+    <string name="storage_enable">Allow folder access</string>
+    <string name="storage_expected_dir">Expected a folder</string>
+    <string name="storage_expected_file">Expected a file</string>
+    <string name="storage_file_changed">File changed</string>
+    <string name="storage_find_access">Find “All files access” in Android settings and select Space Cleaner</string>
+    <string name="storage_finding_drives">Looking for drives…</string>
+    <string name="storage_folder_access">Folder access</string>
+    <string name="storage_grant_hint">This lets the app read and write shared files. Scans run on your device. Deletion requires confirmation.</string>
+    <string name="storage_limited_hint">You can also choose a single folder without this permission. Private data from other apps stays inaccessible in both modes.</string>
+    <string name="storage_loading">Calculating…</string>
+    <string name="storage_missing">Unavailable · Unpin</string>
+    <string name="storage_my_folders">My folders</string>
+    <string name="storage_no_provider">No media provider for this drive</string>
+    <string name="storage_not_indexed">File not indexed</string>
+    <string name="storage_open_settings">Open settings</string>
+    <string name="storage_permission_hint">Check permissions in Android settings</string>
+    <string name="storage_phone">Phone storage</string>
+    <string name="storage_picker">System picker</string>
+    <string name="storage_picker_hint">Use the system picker for other locations. Android blocks the root of a drive and the Downloads folder in this picker.</string>
+    <string name="storage_pin_hint">Open a drive and tap the pin icon in a folder to keep it here.</string>
+    <string name="storage_retry">Unable to read drive. Tap to retry.</string>
+    <string name="storage_revoked">Access revoked</string>
+    <string name="storage_shared">Shared storage</string>
+    <string name="storage_unavailable">Storage unavailable</string>
+    <string name="storage_verify">Check permissions</string>
+    <string name="storage_verify_failed">Unable to check folder access</string>
+
+    <plurals name="folder_files">
+        <item quantity="one">%1$s\u00a0file</item>
+        <item quantity="other">%1$s\u00a0files</item>
+    </plurals>
+    <plurals name="folder_directories">
+        <item quantity="one">%1$s\u00a0folder</item>
+        <item quantity="other">%1$s\u00a0folders</item>
+    </plurals>
+    <string-array name="folder_size_units">
+        <item>B</item>
+        <item>KB</item>
+        <item>MB</item>
+        <item>GB</item>
+        <item>TB</item>
+        <item>PB</item>
+    </string-array>
 </resources>

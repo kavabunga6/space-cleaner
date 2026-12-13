@@ -1,0 +1,7 @@
+<resources>
+    <string name="language_title">Language</string>
+    <string name="language_system">System default</string>
+    <string name="language_tag">en</string>
+    <string name="language_russian" translatable="false">Русский</string>
+    <string name="language_english" translatable="false">English</string>
+</resources>

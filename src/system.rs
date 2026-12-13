@@ -19,7 +19,12 @@ use windows_sys::Win32::{
 };
 use winreg::{enums::*, RegKey};
 
-const STALE: &str = "Запись изменилась или исчезла. Обновите список и повторите действие.";
+fn stale_record() -> &'static str {
+    tr!(
+        "Запись изменилась или исчезла. Обновите список и повторите действие.",
+        "This entry changed or disappeared. Refresh the list and try again."
+    )
+}
 
 fn id_for(data: impl Hash) -> String {
     static HASH: OnceLock<RandomState> = OnceLock::new();

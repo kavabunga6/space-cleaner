@@ -1,6 +1,5 @@
 package app.spacecleaner;
 
-import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
@@ -48,14 +47,13 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.IntConsumer;
 
 /** Browse either a granted SAF tree or one level of a shared storage volume at a time. */
-public final class FolderActivity extends Activity {
+public final class FolderActivity extends LocalizedActivity {
     private static final int PICK = 13;
     private static final int BG = 0xff0e1116,
             PANEL = 0xff191e26,
@@ -85,8 +83,8 @@ public final class FolderActivity extends Activity {
     private SavedSelection restore;
     private FolderOrder order;
     private boolean descending;
-    private final SimpleDateFormat date =
-            new SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault());
+    private SimpleDateFormat date;
+    private String[] sizeUnits;
     private ImageButton refresh, pick;
     private RecyclerView list;
     private ProgressBar progress;
@@ -121,14 +119,15 @@ public final class FolderActivity extends Activity {
             throws IOException {
         signal.throwIfCanceled();
         try {
-            if (savedGrant(context, tree) == null) throw new IOException("Folder access expired");
+            if (savedGrant(context, tree) == null)
+                throw new IOException(context.getString(R.string.folder_access_expired));
             Node root = metadata(context, tree, DocumentsContract.getTreeDocumentId(tree), signal);
             return walk(context, tree, root, null, signal, null);
         } catch (OperationCanceledException e) {
             throw e;
         } catch (RuntimeException e) {
             signal.throwIfCanceled();
-            throw new IOException("Folder unavailable", e);
+            throw new IOException(context.getString(R.string.folder_unavailable), e);
         }
     }
 
@@ -271,6 +270,8 @@ public final class FolderActivity extends Activity {
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
+        date = new SimpleDateFormat(getString(R.string.folder_date_format), Language.locale());
+        sizeUnits = getResources().getStringArray(R.array.folder_size_units);
         restore = (SavedSelection) getLastNonConfigurationInstance();
         var prefs = getPreferences(MODE_PRIVATE);
         order = FolderOrder.valueOf(prefs.getString("order", FolderOrder.SIZE.name()));
@@ -298,28 +299,36 @@ public final class FolderActivity extends Activity {
                     return insets;
                 });
         top = row();
-        top.addView(icon(R.drawable.ic_back, "Назад", this::back));
+        top.addView(icon(R.drawable.ic_back, getString(R.string.folder_back), this::back));
         Ui ui = new Ui(this);
-        top.addView(ui.fitted("Анализ папки", 13, 19, FG, true), fill());
+        top.addView(ui.fitted(getString(R.string.folder_analysis), 13, 19, FG, true), fill());
         pick =
                 volume == null
-                        ? icon(R.drawable.ic_album, "Выбрать другую папку", this::choose)
-                        : icon(R.drawable.ic_pin, "Закрепить на обзоре", this::togglePin);
-        refresh = icon(R.drawable.ic_refresh, "Обновить эту папку", this::rescan);
+                        ? icon(
+                                R.drawable.ic_album,
+                                getString(R.string.folder_choose_another),
+                                this::choose)
+                        : icon(R.drawable.ic_pin, getString(R.string.folder_pin), this::togglePin);
+        refresh = icon(R.drawable.ic_refresh, getString(R.string.folder_refresh), this::rescan);
         top.addView(pick);
         top.addView(refresh);
         boolean compact = ui.compactHeight();
         int header = dp(compact ? 52 : 60);
         page.addView(top, MATCH, header);
         selectionBar = row();
-        selectionBar.addView(icon(R.drawable.ic_close, "Снять выделение", this::clearSelection));
+        selectionBar.addView(
+                icon(
+                        R.drawable.ic_close,
+                        getString(R.string.folder_clear_selection),
+                        this::clearSelection));
         LinearLayout selected = column();
         selectedCount = ui.fitted("", 12, 17, FG, true);
         selectedSize = ui.fitted("", 11, 13, MINT, false);
         selected.addView(selectedCount, MATCH, WRAP);
         selected.addView(selectedSize, MATCH, WRAP);
         selectionBar.addView(selected, fill());
-        deleteButton = action("Удалить…", RED, 0xff39262d, this::confirmSelection);
+        deleteButton =
+                action(getString(R.string.folder_delete), RED, 0xff39262d, this::confirmSelection);
         selectionBar.addView(deleteButton);
         page.addView(selectionBar, MATCH, header);
 
@@ -327,15 +336,22 @@ public final class FolderActivity extends Activity {
         card.setBackground(round(PANEL, 18));
         int pad = dp(compact ? 8 : 14);
         card.setPadding(dp(18), pad, dp(18), pad);
-        path = text(volume == null ? "Выбранная папка" : "Хранилище", 15, FG, true);
+        path =
+                text(
+                        volume == null
+                                ? getString(R.string.folder_chosen)
+                                : getString(R.string.folder_storage),
+                        15,
+                        FG,
+                        true);
         path.setSingleLine();
         path.setEllipsize(TextUtils.TruncateAt.START);
         summary = text("—", compact ? 21 : 29, MINT, true);
         count =
                 text(
                         volume == null
-                                ? "Доступ только к выбранной папке"
-                                : "Читаем размеры файлов…",
+                                ? getString(R.string.folder_limited_access)
+                                : getString(R.string.folder_reading),
                         13,
                         DIM,
                         false);
@@ -358,15 +374,20 @@ public final class FolderActivity extends Activity {
         page.addView(progress, MATCH, dp(4));
         LinearLayout info = row();
         status = text("", 13, DIM, false);
-        stop = action("Остановить", MINT, PANEL, this::back);
+        stop = action(getString(R.string.folder_stop), MINT, PANEL, this::back);
         sort = action("", MINT, Color.TRANSPARENT, this::chooseOrder);
         sort.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_sort, 0, 0, 0);
         sort.setCompoundDrawableTintList(ColorStateList.valueOf(MINT));
         sort.setCompoundDrawablePadding(dp(6));
         sort.setPadding(dp(4), 0, dp(6), 0);
-        selectAll = action("Все файлы", MINT, Color.TRANSPARENT, this::selectFiles);
+        selectAll =
+                action(
+                        getString(R.string.folder_all_files),
+                        MINT,
+                        Color.TRANSPARENT,
+                        this::selectFiles);
         selectAll.setPadding(dp(6), 0, dp(4), 0);
-        selectAll.setContentDescription("Выбрать все доступные для удаления файлы в этой папке");
+        selectAll.setContentDescription(getString(R.string.folder_all_files_action));
         info.addView(sort);
         info.addView(status, fill());
         info.addView(selectAll);
@@ -448,10 +469,10 @@ public final class FolderActivity extends Activity {
         writable = false;
         list.setAdapter(null);
         idle();
-        path.setText("Хранилище");
+        path.setText(R.string.folder_storage);
         summary.setText("—");
-        count.setText("Доступ к файлам отключён");
-        toast("Доступ к файлам отключён.");
+        count.setText(R.string.folder_access_off);
+        toast(getString(R.string.folder_access_off));
         finish();
     }
 
@@ -462,14 +483,14 @@ public final class FolderActivity extends Activity {
             return;
         }
         boolean pinned = LocalStorage.pinned(this, volume, current.id);
-        String label = pinned ? "Открепить с обзора" : "Закрепить на обзоре";
+        String label = pinned ? getString(R.string.folder_unpin) : getString(R.string.folder_pin);
         pick.setVisibility(View.VISIBLE);
         pick.setContentDescription(label);
         pick.setTooltipText(label);
         pick.setColorFilter(pinned ? MINT : DIM);
         pick.setSelected(pinned);
         if (pinned && selection.isEmpty() && !current.children.isEmpty())
-            status.setText("Закреплено");
+            status.setText(R.string.folder_pinned);
     }
 
     private void togglePin() {
@@ -477,7 +498,10 @@ public final class FolderActivity extends Activity {
             return;
         boolean pinned = LocalStorage.togglePin(this, volume, current.id);
         idle();
-        toast(pinned ? "Папка закреплена на обзоре" : "Папка откреплена");
+        toast(
+                pinned
+                        ? getString(R.string.folder_pin_success)
+                        : getString(R.string.folder_unpin_success));
     }
 
     private void loadLocal(String folder, boolean force) {
@@ -525,12 +549,12 @@ public final class FolderActivity extends Activity {
                                         // actionable rows.
                                         current = null;
                                         list.setAdapter(null);
-                                        path.setText("Хранилище");
+                                        path.setText(R.string.folder_storage);
                                         summary.setText("—");
-                                        count.setText("Папка недоступна");
+                                        count.setText(R.string.folder_unavailable);
                                     }
                                     idle();
-                                    status.setText("Не удалось прочитать папку. Проверьте доступ.");
+                                    status.setText(R.string.folder_check_permission);
                                 });
                     }
                 });
@@ -555,7 +579,7 @@ public final class FolderActivity extends Activity {
         try {
             startActivityForResult(request, PICK);
         } catch (RuntimeException e) {
-            status.setText("Системный выбор папки недоступен.");
+            status.setText(R.string.folder_picker_unavailable);
         }
     }
 
@@ -575,7 +599,7 @@ public final class FolderActivity extends Activity {
                         & (Intent.FLAG_GRANT_READ_URI_PERMISSION
                                 | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         if ((flags & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0) {
-            toast("Нет доступа к папке. Выберите её заново.");
+            toast(getString(R.string.folder_access_denied));
             if (tree == null) finish();
             return;
         }
@@ -583,13 +607,13 @@ public final class FolderActivity extends Activity {
         tree = data.getData();
         writable = (flags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0;
         if (!persist(flags) && !(writable && persist(Intent.FLAG_GRANT_READ_URI_PERMISSION))) {
-            toast("Доступ к этой папке действует только в текущем сеансе.");
+            toast(getString(R.string.folder_temporary));
         }
         current = null;
         list.setAdapter(null);
-        path.setText("Выбранная папка");
+        path.setText(R.string.folder_chosen);
         summary.setText("—");
-        count.setText("Читаем размеры файлов…");
+        count.setText(R.string.folder_reading);
         rescan();
     }
 
@@ -771,7 +795,7 @@ public final class FolderActivity extends Activity {
                 () -> {
                     if (active != signal) return;
                     idle();
-                    status.setText("Папка недоступна. Выберите её заново.");
+                    status.setText(R.string.folder_choose_again);
                     if (openingSaved) {
                         openingSaved = false;
                         tree = null;
@@ -791,7 +815,7 @@ public final class FolderActivity extends Activity {
         sort.setVisibility(View.GONE);
         selectAll.setVisibility(View.GONE);
         stop.setVisibility(removal ? View.GONE : View.VISIBLE);
-        status.setText(removal ? "Проверяем файл…" : "Сканирование…");
+        status.setText(removal ? R.string.folder_checking : R.string.folder_scanning);
         return active;
     }
 
@@ -805,11 +829,12 @@ public final class FolderActivity extends Activity {
         boolean hasItems = current != null && !current.children.isEmpty();
         sort.setVisibility(hasItems ? View.VISIBLE : View.GONE);
         sort.setText(getString(R.string.folder_order, orderTitle(order), descending ? "↓" : "↑"));
-        sort.setContentDescription("Сортировка. " + orderLabel(order, descending));
+        sort.setContentDescription(
+                getString(R.string.folder_sort_state, orderLabel(order, descending)));
         status.setText(
                 current == null
-                        ? "Выберите папку для анализа"
-                        : hasItems ? "" : "Нет доступных файлов");
+                        ? getString(R.string.folder_choose_to_scan)
+                        : hasItems ? "" : getString(R.string.folder_empty));
         updateSelection();
         updatePin();
     }
@@ -834,40 +859,63 @@ public final class FolderActivity extends Activity {
             path.setText(node.parent == null ? node.name : node.parent.name + " / " + node.name);
         }
         summary.setText(size(node.bytes));
-        String counts =
-                "Файлов "
-                        + node.files
-                        + " · Папок "
-                        + node.folders
-                        + (node.skipped == 0 ? "" : " · Пропущено " + node.skipped);
-        count.setText(counts);
+        count.setText(withSkipped(this, totals(this, node.files, node.folders), node.skipped));
         displayRows(node, node.position);
     }
 
-    private static String orderTitle(FolderOrder key) {
+    static String fileCount(Context context, int files) {
+        return context.getResources()
+                .getQuantityString(R.plurals.folder_files, files, Ui.count(files));
+    }
+
+    static String totals(Context context, int files, int folders) {
+        String dirs =
+                context.getResources()
+                        .getQuantityString(
+                                R.plurals.folder_directories, folders, Ui.count(folders));
+        return context.getString(R.string.folder_totals, fileCount(context, files), dirs);
+    }
+
+    static String withSkipped(Context context, String summary, int skipped) {
+        if (skipped == 0) return summary;
+        return context.getString(R.string.folder_with_skipped, summary, Ui.count(skipped));
+    }
+
+    private String orderTitle(FolderOrder key) {
         return switch (key) {
-            case SIZE -> "По размеру";
-            case NAME -> "По имени";
-            case MODIFIED -> "По дате";
+            case SIZE -> getString(R.string.folder_sort_size);
+            case NAME -> getString(R.string.folder_sort_name);
+            case MODIFIED -> getString(R.string.folder_sort_date);
         };
     }
 
-    private static String orderLabel(FolderOrder key, boolean desc) {
+    private String orderLabel(FolderOrder key, boolean desc) {
         return switch (key) {
-            case SIZE -> desc ? "Сначала большие" : "Сначала маленькие";
-            case NAME -> desc ? "От Я до А" : "От А до Я";
-            case MODIFIED -> desc ? "Сначала новые" : "Сначала старые";
+            case SIZE ->
+                    desc
+                            ? getString(R.string.folder_sort_largest)
+                            : getString(R.string.folder_sort_smallest);
+            case NAME ->
+                    desc
+                            ? getString(R.string.folder_sort_descending)
+                            : getString(R.string.folder_sort_ascending);
+            case MODIFIED ->
+                    desc
+                            ? getString(R.string.folder_sort_latest)
+                            : getString(R.string.folder_sort_earliest);
         };
     }
 
     private void chooseOrder() {
         if (active != null || current == null) return;
         Dialog dialog = newDialog();
-        LinearLayout body = dialogBody("Сортировка");
+        LinearLayout body = dialogBody(getString(R.string.folder_sort));
         for (FolderOrder key : FolderOrder.values()) {
             TextView label =
                     text(
-                            key == FolderOrder.MODIFIED ? "По дате изменения" : orderTitle(key),
+                            key == FolderOrder.MODIFIED
+                                    ? getString(R.string.folder_sort_modified)
+                                    : orderTitle(key),
                             13,
                             DIM,
                             false);
@@ -901,7 +949,7 @@ public final class FolderActivity extends Activity {
                 body.addView(option, MATCH, WRAP);
             }
         }
-        button(body, "Закрыть", FG, 0xff2a323e, dialog::dismiss);
+        button(body, getString(R.string.folder_close), FG, 0xff2a323e, dialog::dismiss);
         showDialogBody(dialog, body);
     }
 
@@ -949,7 +997,7 @@ public final class FolderActivity extends Activity {
     private void selectFiles() {
         if (active != null || current == null || !writable) return;
         if (current.children.stream().noneMatch(Node::removable)) {
-            toast("В этой папке нет файлов, доступных для удаления.");
+            toast(getString(R.string.folder_nothing_to_delete));
             return;
         }
         selection.selectFiles(current.children);
@@ -978,7 +1026,10 @@ public final class FolderActivity extends Activity {
         boolean allowed = writable && selection.canRemove();
         deleteButton.setEnabled(allowed);
         deleteButton.setAlpha(allowed ? 1f : .45f);
-        deleteButton.setText(allowed ? "Удалить…" : writable ? "Только файлы" : "Чтение");
+        deleteButton.setText(
+                allowed
+                        ? R.string.folder_delete
+                        : writable ? R.string.folder_files_only : R.string.folder_read_only);
     }
 
     private int position() {
@@ -1010,19 +1061,25 @@ public final class FolderActivity extends Activity {
             boolean dir = item.children != null;
             h.label.setText(item.name);
             h.amount.setText(item.sortSize() < 0 ? "—" : size(item.bytes));
-            String detail = dir ? "Файлов " + item.files : item.mime;
+            String detail = dir ? fileCount(FolderActivity.this, item.files) : item.mime;
             if (order == FolderOrder.MODIFIED) {
                 detail =
                         item.modified > 0
                                 ? date.format(new Date(item.modified))
-                                : "Дата неизвестна";
+                                : getString(R.string.folder_unknown_date);
             }
-            h.detail.setText(
-                    dir && item.skipped > 0 ? getString(R.string.folder_partial, detail) : detail);
+            boolean partial = dir && item.skipped > 0;
+            h.detail.setMaxLines(partial ? 2 : 1);
+            h.detail.setText(partial ? getString(R.string.folder_partial, detail) : detail);
             boolean checked = selection.contains(item);
             boolean selecting = !selection.isEmpty();
             h.itemView.setSelected(checked);
-            h.itemView.setStateDescription(selecting ? checked ? "Выбрано" : "Не выбрано" : null);
+            h.itemView.setStateDescription(
+                    selecting
+                            ? checked
+                                    ? getString(R.string.folder_checked)
+                                    : getString(R.string.folder_unchecked)
+                            : null);
             h.background.setColor(checked ? 0xff193b37 : PANEL);
             h.arrow.setBackground(selecting ? checked ? h.checked : h.empty : null);
             h.arrow.setImageResource(
@@ -1078,7 +1135,6 @@ public final class FolderActivity extends Activity {
             label.setSingleLine();
             label.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             detail = text("", 12, DIM, false);
-            detail.setSingleLine();
             detail.setEllipsize(TextUtils.TruncateAt.END);
             body.addView(label);
             body.addView(detail);
@@ -1135,9 +1191,17 @@ public final class FolderActivity extends Activity {
 
     private void confirmRemoval(List<Node> targets, long bytes) {
         Dialog dialog = newDialog();
-        LinearLayout body = dialogBody("Удалить навсегда?");
+        LinearLayout body = dialogBody(getString(R.string.folder_confirm_delete));
         boolean compact = new Ui(this).compactHeight();
-        TextView total = text("Файлов " + targets.size() + "  ·  " + size(bytes), 15, MINT, true);
+        TextView total =
+                text(
+                        getString(
+                                R.string.folder_totals,
+                                fileCount(this, targets.size()),
+                                size(bytes)),
+                        15,
+                        MINT,
+                        true);
         TextView location = text(path.getText().toString(), 13, DIM, false);
         if (compact) {
             body.setPadding(dp(16), dp(10), dp(16), dp(10));
@@ -1191,8 +1255,7 @@ public final class FolderActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
         lp.topMargin = dp(compact ? 6 : 12);
         body.addView(preview, lp);
-        TextView warning =
-                text("Удаление без Корзины. Отменить это действие нельзя.", 14, RED, false);
+        TextView warning = text(getString(R.string.folder_warning), 14, RED, false);
         warning.setPadding(0, dp(compact ? 6 : 14), 0, 0);
         body.addView(warning);
         Runnable confirm =
@@ -1204,36 +1267,40 @@ public final class FolderActivity extends Activity {
             LinearLayout actions = row();
             actions.setPadding(0, dp(8), 0, 0);
             actions.addView(
-                    action("Отмена", FG, 0xff2a323e, dialog::dismiss),
+                    action(getString(R.string.folder_cancel), FG, 0xff2a323e, dialog::dismiss),
                     new LinearLayout.LayoutParams(0, MATCH, 1));
             LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(0, MATCH, 1);
             end.leftMargin = dp(10);
-            actions.addView(action("Удалить навсегда", BG, RED, confirm), end);
+            actions.addView(
+                    action(getString(R.string.folder_delete_permanently), BG, RED, confirm), end);
             body.addView(actions);
         } else {
-            button(body, "Удалить навсегда", BG, RED, confirm);
-            button(body, "Отмена", FG, 0xff2a323e, dialog::dismiss);
+            button(body, getString(R.string.folder_delete_permanently), BG, RED, confirm);
+            button(body, getString(R.string.folder_cancel), FG, 0xff2a323e, dialog::dismiss);
         }
         showDialogBody(dialog, body);
     }
 
     private void details(Node item) {
         Dialog dialog = newDialog();
-        LinearLayout body = dialogBody("Сведения о файле");
+        LinearLayout body = dialogBody(getString(R.string.folder_info));
         TextView name = text(item.name, 16, FG, false);
         name.setPadding(0, dp(14), 0, dp(6));
         body.addView(name);
         body.addView(
                 text(
-                        (item.size < 0 ? "Размер неизвестен" : size(item.size))
-                                + "  ·  "
-                                + item.mime,
+                        getString(
+                                R.string.folder_totals,
+                                item.size < 0
+                                        ? getString(R.string.folder_unknown_size)
+                                        : size(item.size),
+                                item.mime),
                         14,
                         MINT,
                         true));
         button(
                 body,
-                "Открыть в приложении",
+                getString(R.string.folder_open_in_app),
                 BG,
                 MINT,
                 () -> {
@@ -1243,22 +1310,22 @@ public final class FolderActivity extends Activity {
         if (writable && item.removable()) {
             button(
                     body,
-                    "Удалить…",
+                    getString(R.string.folder_delete),
                     RED,
                     0xff39262d,
                     () -> {
                         dialog.dismiss();
                         confirmRemoval(Collections.singletonList(item), item.bytes);
                     });
-        } else body.addView(text("\nДля этого файла доступен только просмотр.", 13, DIM, false));
-        button(body, "Отмена", FG, 0xff2a323e, dialog::dismiss);
+        } else body.addView(text(getString(R.string.folder_view_only), 13, DIM, false));
+        button(body, getString(R.string.folder_cancel), FG, 0xff2a323e, dialog::dismiss);
         showDialogBody(dialog, body);
     }
 
     private void open(Node item) {
         if (active != null || item.parent != current || !checkLocalAccess()) return;
         CancellationSignal signal = begin(false);
-        status.setText("Открываем файл…");
+        status.setText(R.string.folder_opening);
         worker.execute(
                 () -> {
                     Intent intent;
@@ -1287,7 +1354,7 @@ public final class FolderActivity extends Activity {
                                         // intent.
                                     }
                                 }
-                                toast("Не удалось открыть этот файл.");
+                                toast(getString(R.string.folder_open_failed));
                             });
                 });
     }
@@ -1398,17 +1465,17 @@ public final class FolderActivity extends Activity {
                                 if (targets.size() == 1) {
                                     toast(
                                             skipped == 0
-                                                    ? "Файл удалён"
-                                                    : "Файл изменился или удаление недоступно.");
+                                                    ? getString(R.string.folder_deleted)
+                                                    : getString(R.string.folder_delete_failed));
                                 } else {
                                     toast(
-                                            "Удалено "
-                                                    + removed.size()
-                                                    + " из "
-                                                    + targets.size()
-                                                    + (skipped == 0
-                                                            ? ""
-                                                            : " · Пропущено " + skipped));
+                                            withSkipped(
+                                                    this,
+                                                    getString(
+                                                            R.string.folder_deleted_files,
+                                                            removed.size(),
+                                                            targets.size()),
+                                                    skipped));
                                 }
                                 rescan();
                             });
@@ -1470,15 +1537,13 @@ public final class FolderActivity extends Activity {
     }
 
     private String size(long value) {
-        String[] units = {"Б", "КБ", "МБ", "ГБ", "ТБ", "ПБ"};
         double n = value;
         int i = 0;
-        while (n >= 1024 && i < units.length - 1) {
+        while (n >= 1024 && i < sizeUnits.length - 1) {
             n /= 1024;
             i++;
         }
-        return String.format(
-                Locale.forLanguageTag("ru"), i == 0 ? "%.0f %s" : "%.1f %s", n, units[i]);
+        return String.format(Language.locale(), i == 0 ? "%.0f %s" : "%.1f %s", n, sizeUnits[i]);
     }
 
     private void toast(String message) {

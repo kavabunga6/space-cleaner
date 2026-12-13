@@ -35,29 +35,42 @@ function icon(key, size=18) {
 }
 const esc = value => String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const text = s => `<span class="ellipsis" title="${esc(s)}">${esc(s)}</span>`;
-const num = n=>Number(n).toLocaleString('ru-RU');
-const decimal = n=>n.toLocaleString('ru-RU',{maximumFractionDigits:1});
+const num = n=>Number(n).toLocaleString(locale);
+const decimal = n=>n.toLocaleString(locale,{maximumFractionDigits:1});
 function bytes(n) {
   const i=n>0?Math.min(5,Math.floor(Math.log(n)/Math.log(1024))):0;
-  return decimal(n/1024**i)+'\u00a0'+['Б','КБ','МБ','ГБ','ТБ','ПБ'][i];
+  return decimal(n/1024**i)+'\u00a0'+(language==='ru'?['Б','КБ','МБ','ГБ','ТБ','ПБ']:['B','KB','MB','GB','TB','PB'])[i];
 }
-const pct = n => (n>0 && n<0.1?'<0,1':decimal(n))+'%';
-const date = n => n? new Date(n*1000).toLocaleDateString('ru-RU'):'—';
-const titles={analysis:'Анализ диска',clean:'Очистка'};
+const pct = n => (n>0 && n<0.1?'<'+decimal(0.1):decimal(n))+'%';
+const date = n => n? new Date(n*1000).toLocaleDateString(locale):'—';
+let titles, types, categories, states, reasons;
 const colors=['#4ce2b2','#8e8aff','#53a9ff','#ffb76a','#f07fa9','#46cadd','#b797ee','#6d798c'];
-const types={apps:'Программы',video:'Видео',archives:'Архивы',images:'Изображения',documents:'Документы',audio:'Аудио',other:'Другое'};
-const categories={clean:['clean','Временные файлы','Кэш браузеров, временные файлы и файлы .tmp без изменений более 7 дней. Закройте связанные приложения перед очисткой.'],
-  large:['file','Крупные файлы','Файлы от 100 МБ. Проверьте содержимое перед перемещением в Корзину.'],
-  old:['clock','Старые файлы','Файлы без изменений более года. Дата изменения не показывает, когда файл открывали.']};
-const states={broken:'Проблема',unknown:'Не проверено',ok:'Доступен',disabled:'Отключён'};
-const reasons={cache:'Кэш браузера',temp:'Временный файл',large:'От 100 МБ',old:'Более года'};
+function setLabels() {
+  titles={analysis:tr('analysis'),clean:tr('cleanup')};
+  if(windows())setWindowsLabels();
+  types={apps:tr(windows()?'programs':'apps'),video:tr('video'),archives:tr('archives'),
+    images:tr('images'),documents:tr('documents'),audio:tr('audio'),other:tr('other')};
+  categories={
+    clean:['clean',tr('temporary'),tr(windows()?'tempWindows':'tempUnix')],
+    large:['file',tr('large'),tr('largeHelp')],
+    old:['clock',tr('old'),tr('oldHelp')]
+  };
+  reasons={cache:tr(windows()?'browserCache':'appCache'),temp:tr('temporaryFile'),large:tr('over100'),old:tr('overYear')};
+  manager=windows()?tr('explorer'):platform==='macos'?'Finder':tr('fileManager');
+  $('nav').setAttribute('aria-label',tr('sections'));
+  $('.disk-label span').textContent=tr('disks');
+  const reload=$('.disk-label button');
+  reload.title=tr('refreshDrives');
+  reload.setAttribute('aria-label',reload.title);
+  $('.settings').title=tr('settings');
+}
 const pending=new Map();
 let seq=0;
 function call(cmd,args={}) {
   return new Promise((resolve,reject)=>{
     const id=++seq;
     pending.set(id,{resolve,reject});
-    window.ipc.postMessage(JSON.stringify({seq:id,cmd,args}));
+    window.ipc.postMessage(JSON.stringify({seq:id,cmd,args:{...args,lang:language}}));
   });
 }
 window.receive=(seq,value,error)=>{
@@ -69,7 +82,7 @@ let toastTimer;
 function notify(msg,error=false) {
   const el=$('#toast');
   el.className=error?'error':'';
-  el.innerHTML=icon(error?'alert':'done')+`<span>${esc(msg)}</span>`+ib('dismiss','x','Закрыть');
+  el.innerHTML=icon(error?'alert':'done')+`<span>${esc(msg)}</span>`+ib('dismiss','x',tr('close'));
   el.hidden=false;
   clearTimeout(toastTimer);
   toastTimer=setTimeout(()=>el.hidden=true,error?9500:5200);
@@ -93,7 +106,7 @@ function driveFor(path){
   return drives.filter(d=>path===d.path||path.startsWith(d.path==='/'?'/':d.path+'/')).sort((a,b)=>b.path.length-a.path.length)[0];
 }
 function driveName(d){
-  return windows()?`${d.label||'Локальный диск'} (${d.path.slice(0,2)})`:(d.label||d.path);
+  return windows()?`${d.label||tr('localDisk')} (${d.path.slice(0,2)})`:(d.label||d.path);
 }
 const rootName=()=>windows()&&root.length===3?root.slice(0,2):(root.split(windows()?'\\':'/').filter(Boolean).at(-1)||root);
 function navButton(key,label){
@@ -101,38 +114,38 @@ function navButton(key,label){
 }
 function renderSide() {
   $('nav').innerHTML=Object.entries(titles).map(([k,label])=>navButton(k,label)).join('')+
-    (home?`<button data-act="home" class="home ${root===home?'on':''}" title="Домашняя папка" aria-label="Домашняя папка">${icon('folder',20)}<span>Домашняя папка</span></button>`:'');
+    (home?`<button data-act="home" class="home ${root===home?'on':''}" title="${tr('home')}" aria-label="${tr('home')}">${icon('folder',20)}<span>${tr('home')}</span></button>`:'');
   $('.disk-label button').innerHTML=icon('refresh',16);
-  $('#drives').innerHTML=drives.map((d,i)=>`<button class="disk ${root!==home&&driveFor(root)===d?'active':''}" data-act="disk" data-index="${i}" title="${esc(driveName(d))} · свободно ${bytes(d.free)}" ${scanning&&d.path===root?'disabled':''}>
-      <strong>${icon('drive',18)}<span class="ellipsis">${windows()?'Диск '+esc(d.path.slice(0,2)):esc(driveName(d))}</span><b>${windows()?esc(d.path.slice(0,2)):esc(d.path==='/'?'/':driveName(d).slice(0,3))}</b></strong>
+  $('#drives').innerHTML=drives.map((d,i)=>`<button class="disk ${root!==home&&driveFor(root)===d?'active':''}" data-act="disk" data-index="${i}" title="${esc(driveName(d))} · ${tr('free')} ${bytes(d.free)}" ${scanning&&d.path===root?'disabled':''}>
+      <strong>${icon('drive',18)}<span class="ellipsis">${windows()?tr('drive')+' '+esc(d.path.slice(0,2)):esc(driveName(d))}</span><b>${windows()?esc(d.path.slice(0,2)):esc(d.path==='/'?'/':driveName(d).slice(0,3))}</b></strong>
       <span class="track"><i style="width:${100*(1-d.free/d.total)}%"></i></span>
-      <small>Свободно ${bytes(d.free)}</small></button>`).join('');
-  $('.settings').innerHTML=icon('settings',20)+'<span>Настройки</span>';
+      <small>${tr('free')} ${bytes(d.free)}</small></button>`).join('');
+  $('.settings').innerHTML=icon('settings',20)+`<span>${tr('settings')}</span>`;
 }
 function renderHeader() {
   let status='',actions='';
   if (page==='analysis'||page==='clean') {
-    status=scanning?`<span class="spinner"></span> Сканирование…`:
-      stats?`${icon('done',16)} ${updatedAt?'Обновлено в '+updatedAt:'Анализ завершён за '+decimal(elapsed/1000)+' с'} <em></em> ${num(stats.files)} файлов ${stats.skipped?`<button class="skipped" data-act="stats">Пропущено ${num(stats.skipped)}</button>`:''}`:
-      cancelled?'Сканирование остановлено':'Выберите диск или папку для анализа';
-    actions=btn('pick','open','Выбрать папку')+
-      (scanning?btn('cancel','stop','Остановить','primary'):btn('scan','scan','Сканировать','primary',!root?'disabled':''));
+    status=scanning?`<span class="spinner"></span> ${tr('scanning')}`:
+      stats?`${icon('done',16)} ${updatedAt?tr('updated',updatedAt.toLocaleTimeString(locale)):tr('scanned',decimal(elapsed/1000))} <em></em> ${quantity(stats.files,'files')} ${stats.skipped?`<button class="skipped" data-act="stats">${tr('skipped')} ${num(stats.skipped)}</button>`:''}`:
+      cancelled?tr('scanStopped'):tr('pickFirst');
+    actions=btn('pick','open',tr('choose'))+
+      (scanning?btn('cancel','stop',tr('stop'),'primary'):btn('scan','scan',tr('scan'),'primary',!root?'disabled':''));
   }else{
     ({status,actions}=systemHeader());
   }
   $('header').innerHTML=`<div><h1>${titles[page]}</h1><div class="status">${status}</div></div><div class="actions">${actions}</div>`;
 }
-async function render() {
+async function render(keepSelection=false) {
   view++; serial++; loadMore=false;
   clearTimeout(debounce);
   closePopups();
   renderSide(); renderHeader();
-  if (page==='programs'||page==='menu') { renderSystem(); return }
+  if (page==='programs'||page==='menu') return renderSystem(keepSelection);
   if (!stats) {renderStart();return}
   if(page==='clean') return renderClean()
   $('#page').innerHTML=summary()+`<section class="layout"><div class="panel browser">
-      <div class="toolbar"><div id="crumbs"></div><button class="refresh-folder" title="Обновить папку (F5)" aria-label="Обновить папку" data-act="refreshFolder">${icon('refresh')}<span>Обновить</span></button>${searchBox('Поиск файлов') }${ib('filter','filter','Фильтры')}</div>
-      <div class="tree-head cells"><span>Имя</span><span>Размер ${icon('arrow',14)}</span><span>Доля</span><span class="file-count">Файлов</span></div>
+      <div class="toolbar"><div id="crumbs"></div><button class="refresh-folder" title="${tr('refreshFolder')} (F5)" aria-label="${tr('refreshFolder')}" data-act="refreshFolder">${icon('refresh')}<span>${tr('refresh')}</span></button>${searchBox(tr('searchFiles')) }${ib('filter','filter',tr('filters'))}</div>
+      <div class="tree-head cells"><span>${tr('name')}</span><span>${tr('size')} ${icon('arrow',14)}</span><span>${tr('share')}</span><span class="file-count">${tr('files')}</span></div>
       <div id="list"></div><div id="selection"></div>
     </div><div class="panel map"></div></section>`;
   renderChart();
@@ -141,7 +154,7 @@ async function render() {
 function renderStart() {
   const d=driveFor(root);
   $('#page').innerHTML=`<section class="panel start"><div class="radar ${scanning?'active':''}"><div>${icon(scanning?'scan':'drive',48)}</div></div>
-    <h2>${esc(root===d?.path?driveName(d):root||'Нет доступных дисков')}</h2>
+    <h2>${esc(root===d?.path?driveName(d):root||tr('noDrives'))}</h2>
     <div id="progress"></div>${scanning?'<div id="preview"></div>':''}</section>`;
   updateProgress();
 }
@@ -149,14 +162,14 @@ function updateProgress() {
   if(!$('#progress'))return;
   if(scanning){
     if(!$('#progress p'))$('#progress').innerHTML='<p></p><div class="sweep"></div><small></small>';
-    $('#progress p').textContent=`Обработано ${bytes(progress.bytes||0)} · ${num(progress.files||0)} файлов · ${num(progress.dirs||0)} папок`;
-    $('#progress small').textContent=`${decimal((Date.now()-began)/1000)} с · Пропущено ${num(progress.skipped||0)}`;
+    $('#progress p').textContent=`${tr('processed',bytes(progress.bytes||0))} · ${quantity(progress.files||0,'files')} · ${quantity(progress.dirs||0,'folders')}`;
+    $('#progress small').textContent=`${tr('seconds',decimal((Date.now()-began)/1000))} · ${tr('skipped')} ${num(progress.skipped||0)}`;
     const top=progress.top||[];
-    $('#preview').innerHTML=top.length?'<small>Предварительные размеры</small>'+top.map(([name,size],i)=>`<div>${text(name)}<div class="track"><i style="width:${100*size/top[0][1]}%;--color:${colors[i]}"></i></div><b>${bytes(size)}</b></div>`).join(''):'';
+    $('#preview').innerHTML=top.length?`<small>${tr('estimates')}</small>`+top.map(([name,size],i)=>`<div>${text(name)}<div class="track"><i style="width:${100*size/top[0][1]}%;--color:${colors[i]}"></i></div><b>${bytes(size)}</b></div>`).join(''):'';
     return;
   }
   $('#progress').innerHTML=
-    `<p>Посмотрите, какие файлы и папки занимают больше всего места.</p>${root?btn('scan','scan','Начать анализ','primary'):btn('pick','folder','Выбрать папку','primary')}`;
+    `<p>${tr('startHint')}</p>${root?btn('scan','scan',tr('start'),'primary'):btn('pick','folder',tr('choose'),'primary')}`;
 }
 async function scan(path) {
   if(!path)return;
@@ -165,7 +178,7 @@ async function scan(path) {
     await call('cancel');
     return;
   }
-  if (selected.size && !await ask('Начать новый анализ?','Текущий выбор будет сброшен. Файлы останутся на месте.','Продолжить'))return;
+  if (selected.size && !await ask(tr('newScan'),tr('clearWarning'),tr('continue')))return;
   root=path; scanning=true; cancelled=false; stats=null;progress={};began=Date.now();updatedAt='';
   selected.clear(); resetBrowse();
   render();
@@ -199,10 +212,10 @@ function summary() {
   const groups=parts.map(t=>({...t,color:colors[Object.keys(types).indexOf(t.key)]}));
   return `<section class="panel summary">
     <div class="summary-top"><div class="volume">${icon(whole?'drive':'folder',23)}<h2 class="ellipsis" title="${esc(title)}">${esc(title)}</h2>${d?.fs&&whole?`<small>${esc(d.fs)}</small>`:''}</div>
-    <div class="capacity">${whole?`<strong>${bytes(used)}</strong> из ${bytes(total)} <em></em> Свободно ${bytes(d.free)}`:`<strong>${bytes(used)}</strong><em></em> ${num(stats.dirs)} папок`}${ib('stats','info','Подробности анализа')}</div></div>
-    <div class="distribution" title="Доли типов файлов в найденном объёме. Серый участок справа — свободное место">
+    <div class="capacity">${whole?`<strong>${bytes(used)}</strong> ${tr('of')} ${bytes(total)} <em></em> ${tr('free')} ${bytes(d.free)}`:`<strong>${bytes(used)}</strong><em></em> ${quantity(stats.dirs,'folders')}`}${ib('stats','info',tr('stats'))}</div></div>
+    <div class="distribution" title="${tr('distribution')}">
       ${groups.map(t=>`<button data-act="type" data-key="${t.key}" title="${types[t.key]} · ${bytes(t.size)}" style="--color:${t.color};flex-grow:${t.size/stats.bytes*used}"></button>`).join('')}
-      ${whole?`<i style="flex-grow:${d.free}" title="Свободно ${bytes(d.free)}"></i>`:''}
+      ${whole?`<i style="flex-grow:${d.free}" title="${tr('free')} ${bytes(d.free)}"></i>`:''}
     </div>
     <div class="legend">${groups.map(t=>`<button class="key" data-act="type" data-key="${t.key}" title="${types[t.key]} · ${bytes(t.size)}"><i style="--color:${t.color}"></i>${types[t.key]} <span>${bytes(t.size)}</span></button>`).join('')}</div>
     </section>`;
@@ -217,11 +230,11 @@ function crumbs() {
   if(!box)return;
   const parents=folder.ancestors;
   const last=parents[parents.length-1];
-  box.innerHTML=isSearch()?ib('reset','back','К папкам')+text((types[mode]||categories[mode]?.[1]||'Поиск')+(results?' · '+num(results.total):'')):
-    `${last.id?ib('back','back','На уровень выше'):icon('tree',20)}
+  box.innerHTML=isSearch()?ib('reset','back',tr('backToFolders'))+text((types[mode]||categories[mode]?.[1]||tr('search'))+(results?' · '+num(results.total):'')):
+    `${last.id?ib('back','back',tr('up')):icon('tree',20)}
        ${last.id?`<button data-act="enter" data-id="0">${esc(rootName())}</button>${icon('right',14)}`:''}
-       ${parents.length>2?`<button data-act="ancestors" title="Путь к папке">…</button>${icon('right',14)}`:''}
-       ${text(last.id?last.name:'Структура '+rootName())}`;
+       ${parents.length>2?`<button data-act="ancestors" title="${tr('folderPath')}">…</button>${icon('right',14)}`:''}
+       ${text(last.id?last.name:tr('tree',rootName()))}`;
   $('.toolbar [data-act="filter"]')?.classList.toggle('on',mode!=='all');
 }
 async function enter(id) {
@@ -269,8 +282,8 @@ async function moreRows(parent) {
 }
 const folderIcon=open=>`<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path opacity=".74" d="M1.5 6q0-2 2-2H9l2.5 2.5h9q2 0 2 2V18h-21Z"/><path d="${open?'M1.5 18 4 9.5h20L21 19q-.4 1-2 1H3z':'M1.5 9h21v9q0 2-2 2h-17q-2 0-2-2Z'}"/></svg>`;
 function checkbox(item) {
-  if(item.blocked)return '<input type="checkbox" disabled aria-label="Объект защищён" title="Этот путь защищён от очистки">';
-  return `<input type="checkbox" data-id="${item.id}" aria-label="Выбрать ${esc(item.name)}" ${selected.has(item.id)?'checked':''}>`;
+  if(item.blocked)return `<input type="checkbox" disabled aria-label="${tr('protected')}" title="${tr('protectedHint')}">`;
+  return `<input type="checkbox" data-id="${item.id}" aria-label="${tr('select',esc(item.name))}" ${selected.has(item.id)?'checked':''}>`;
 }
 function drawRows(reset=false) {
   const box=$('#list');
@@ -280,25 +293,25 @@ function drawRows(reset=false) {
   const search=isSearch();
   const total=folder.ancestors.at(-1).size;
   const rows=(data,parent,depth=0,baseColor)=>{
-    if(!data)return `<div class="indent">Загрузка…</div>`;
-    if(!data.items.length)return depth?`<div class="indent">Папка пуста</div>`:empty(search?'Ничего не найдено':'Папка пуста');
+    if(!data)return `<div class="indent">${tr('loading')}</div>`;
+    if(!data.items.length)return depth?`<div class="indent">${tr('emptyFolder')}</div>`:empty(search?tr('noResults'):tr('emptyFolder'));
     let html=data.items.map((row,i)=>{
       const {id,name,size,dir,path,files}=row;
       entries.set(id,row);
       const color=baseColor||colors[Math.min(i,colors.length-1)];
       const pc=100*size/((search?stats.bytes:total)||1);
       const opened=!search&&expanded.has(id);
-      const expandBtn=!search&&dir?ib('expand','right',opened?'Свернуть':'Развернуть',`aria-expanded="${opened}"`):'<span class="spacer"></span>';
+      const expandBtn=!search&&dir?ib('expand','right',opened?tr('collapse'):tr('expand'),`aria-expanded="${opened}"`):'<span class="spacer"></span>';
       const label=`<button class="filename" data-act="${dir?'enter':'details'}" title="${esc(path)}">${dir?folderIcon(opened):icon('file',19)}
         <span><b>${esc(name)}</b>${search?`<small>${esc(path)}</small>`:''}</span></button>`;
       const amount=`<span class="amount">${bytes(size)}</span>`;
       const body=page==='clean'?`${checkbox(row)}${label}${amount}<span class="reason">${reasons[row.reason]}</span><span class="modified">${date(row.modified)}</span>`:
         `<div class="treecell">${checkbox(row)}${expandBtn}${label}</div>${amount}
         <span class="percent"><span class="track"><i style="width:${pc}%"></i></span>${pct(pc)}</span><span class="file-count">${dir?num(files):'—'}</span>`;
-      return `<div class="row cells ${selected.has(id)?'chosen':''}" data-id="${id}" style="--indent:${Math.min(depth,6)};--color:${color}">${body}${ib('item','more','Действия')}</div>`+
+      return `<div class="row cells ${selected.has(id)?'chosen':''}" data-id="${id}" style="--indent:${Math.min(depth,6)};--color:${color}">${body}${ib('item','more',tr('actions'))}</div>`+
         (opened?`<div class="children">${rows(expanded.get(id),id,depth+1,color)}</div>`:'');
     }).join('');
-    if(data.items.length<data.total)html+=`<button class="more" data-act="more" data-id="${parent}">Показать ещё · ${num(data.total-data.items.length)}</button>`;
+    if(data.items.length<data.total)html+=`<button class="more" data-act="more" data-id="${parent}">${tr('more')} · ${num(data.total-data.items.length)}</button>`;
     return html;
   };
   box.innerHTML=rows(search?results:folder,current);
@@ -320,15 +333,15 @@ function updateSelection() {
   bar.hidden=!selected.size;
   if(!selected.size)return;
   const sum=Array.from(selected.values()).reduce((a,b)=>a+b.size,0);
-  bar.innerHTML=`${ib('resetSelection','x','Снять выделение')}<span>Выбрано ${selected.size} · ${bytes(sum)}</span>
-    ${btn('review','trash','Очистить…','primary')}`;
+  bar.innerHTML=`${ib('resetSelection','x',tr('clear'))}<span>${tr('selected',num(selected.size))} · ${bytes(sum)}</span>
+    ${btn('review','trash',tr('cleanSelection'),'primary')}`;
 }
 async function renderClean() {
   $('#page').innerHTML=`<div class="suggestions">${Object.entries(categories).map(([k,[ico,title]])=>
     `<button data-act="category" data-key="${k}" aria-pressed="${category===k}" class="panel">
-       <span>${icon(ico,20)}${title}</span><strong>${bytes(stats[k+'Bytes'])}</strong><small>${num(stats[k+'Count'])} файлов</small></button>`).join('')}</div>
-    <div class="panel browser cleanup"><div class="toolbar"><p>${categories[category][2]}</p>${searchBox('Поиск файлов')}</div>
-      <div class="tree-head cells"><input type="checkbox" id="all" aria-label="Выбрать показанные файлы" title="Выбрать показанные файлы"><span>Имя</span><span>Размер ${icon('arrow',14)}</span><span class="reason">Категория</span><span class="modified">Изменён</span></div>
+       <span>${icon(ico,20)}${title}</span><strong>${bytes(stats[k+'Bytes'])}</strong><small>${quantity(stats[k+'Count'],'files')}</small></button>`).join('')}</div>
+    <div class="panel browser cleanup"><div class="toolbar"><p>${categories[category][2]}</p>${searchBox(tr('searchFiles'))}</div>
+      <div class="tree-head cells"><input type="checkbox" id="all" aria-label="${tr('selectShown')}" title="${tr('selectShown')}"><span>${tr('name')}</span><span>${tr('size')} ${icon('arrow',14)}</span><span class="reason">${tr('category')}</span><span class="modified">${tr('modified')}</span></div>
       <div id="list"></div><div id="selection"></div>
     </div>`;
   await updateList();
@@ -369,23 +382,23 @@ function renderChart() {
     if(end-a>.01) {
       const remaining=size*(end-a)/(end-from);
       const col=depth?colors[Math.min(group,colors.length-1)]:'#69758b';
-      paths+=`<path d="${arc(r,R,a,end)}" fill="${col}" fill-opacity="0.4" data-tip="Прочие объекты · ${bytes(remaining)}"/>`;
+      paths+=`<path d="${arc(r,R,a,end)}" fill="${col}" fill-opacity="0.4" data-tip="${tr('others')} · ${bytes(remaining)}"/>`;
     }
   }
   draw(folder.branches,0,0,tau,total,0);
   const title=parent.id?parent.name:rootName();
   box.classList.toggle('zoom',zoom);
-  box.innerHTML=`<div class="map-head"><h2>Карта диска</h2>${ib('chartInfo','info','Как читать карту')}${ib('zoom',zoom?'shrink':'maximize',zoom?'Свернуть карту':'Увеличить карту')}</div>
+  box.innerHTML=`<div class="map-head"><h2>${tr('map')}</h2>${ib('chartInfo','info',tr('mapGuide'))}${ib('zoom',zoom?'shrink':'maximize',zoom?tr('shrink'):tr('zoom'))}</div>
     <div class="chart-body"><div class="pie">
-      <svg viewBox="0 0 320 320" role="img" aria-label="Распределение объёма по папкам">
+      <svg viewBox="0 0 320 320" role="img" aria-label="${tr('spaceByFolder')}">
       ${[[84.5,29],[114.5,25],[141.5,23]].map(([r,width])=>`<circle cx="160" cy="160" r="${r}" fill="none" stroke="#262c36" stroke-width="${width}"/>`).join('')}
       ${paths}</svg>
-      <button class="center" data-act="${current?'back':'stats'}" title="${current?'На уровень выше':'Подробности анализа'}">
+      <button class="center" data-act="${current?'back':'stats'}" title="${current?tr('up'):tr('stats')}">
       ${icon(current?'back':driveFor(root)?.path===root?'drive':'folder',20)}${text(title)}<strong>${bytes(total)}</strong></button>
     </div>
     <div class="chart-legend">${folder.branches.slice(0,zoom?9:5).map((t,i)=>`<button data-act="${t.dir?'enter':'reveal'}" data-id="${t.id}" data-group="${i}" class="key"><i style="--color:${colors[Math.min(i,colors.length-1)]}"></i>${text(t.name)}<b>${bytes(t.size)}</b></button>`).join('')}</div>
     </div>
-    <button class="recommend" data-act="page" data-key="clean">${icon('clean',20)}<span>Очистка</span><strong>${bytes(stats.cleanBytes)}</strong>${icon('right',17)}</button>`;
+    <button class="recommend" data-act="page" data-key="clean">${icon('clean',20)}<span>${tr('cleanup')}</span><strong>${bytes(stats.cleanBytes)}</strong>${icon('right',17)}</button>`;
 }
 function closePopups(){
   $('#menu').hidden=true;$('#tip').hidden=true;
@@ -401,17 +414,17 @@ function popup(target,html,x,y) {
   menu.querySelector('button')?.focus({preventScroll:true});
 }
 function itemMenu(el,row,x,y){
-  popup(el,`<div data-id="${row.id}">${row.dir?btn('enter','open','Открыть папку')+btn('refreshFolder','refresh','Обновить папку'):''}${btn('reveal','external','Показать в '+manager)}${btn('details','info','Сведения')}${row.blocked?'':btn('trash','trash','В Корзину')+btn('permanentOne','alert','Удалить навсегда','red')}</div>`,x,y);
+  popup(el,`<div data-id="${row.id}">${row.dir?btn('enter','open',tr('openFolder'))+btn('refreshFolder','refresh',tr('refreshFolder')):''}${btn('reveal','external',tr('reveal',manager))}${btn('details','info',tr('details'))}${row.blocked?'':btn('trash','trash',tr('trash'))+btn('permanentOne','alert',tr('permanent'),'red')}</div>`,x,y);
 }
 function modal(title,body,actions='') {
   const dialog=$('dialog');
-  dialog.innerHTML=`<div class="modal-head"><h2>${esc(title)}</h2>${ib('close','x','Закрыть')}</div><article>${body}</article>${actions?`<div class="actions">${actions}</div>`:''}`;
+  dialog.innerHTML=`<div class="modal-head"><h2>${esc(title)}</h2>${ib('close','x',tr('close'))}</div><article>${body}</article>${actions?`<div class="actions">${actions}</div>`:''}`;
   if(!dialog.open)dialog.showModal();
 }
 function ask(title,body,label,danger=false) {
   return new Promise(resolve=>{
     const d=$('dialog');
-    modal(title,`<p class="question">${esc(body)}</p>`,btn('close','x','Отмена')+btn('agree',danger?'trash':'check',label,danger?'danger':'primary'));
+    modal(title,`<p class="question">${esc(body)}</p>`,btn('close','x',tr('cancel'))+btn('agree',danger?'trash':'check',label,danger?'danger':'primary'));
     d.returnValue='';
     // A close event from the previous details dialog can still be queued.
     d.addEventListener('close',function onClose(){
@@ -425,13 +438,47 @@ function details(pairs) {
   return `<dl>${pairs.map(([label,val])=>`<dt>${label}</dt><dd>${esc(val||'—')}</dd>`).join('')}</dl>`;
 }
 function showStats() {
-  modal('Результаты анализа',details([['Путь',root],['Размер файлов',bytes(stats.bytes)],['Файлов',num(stats.files)],['Папок',num(stats.dirs)],['Пропущено',num(stats.skipped)],['Время',num(elapsed)+' мс']])+
-    '<p>Пропущены ссылки, точки подключения и недоступные объекты. Размеры логические. Жёсткие ссылки учитываются по каждому имени. Сжатие, системный резерв и недоступные данные влияют на занятое место.</p><p>Цветная полоса распределяет занятое место пропорционально найденным типам файлов. Размер на карте — сумма доступных файлов.</p>');
+  modal(tr('statsTitle'),details([[tr('path'),root],[tr('filesSize'),bytes(stats.bytes)],[tr('files'),num(stats.files)],[tr('folders'),num(stats.dirs)],[tr('skipped'),num(stats.skipped)],[tr('time'),tr('ms',num(elapsed))]])+
+    `<p>${tr('statsNote')}</p><p>${tr('mapNote')}</p>`);
 }
 function showSettings() {
   const toggle=(key,name)=>`<label class="toggle">${name}<input type="checkbox" data-setting="${key}" ${settings[key]?'checked':''}></label>`;
-  modal('Настройки',toggle('auto',home?'Анализ домашней папки при запуске':'Анализ системного диска при запуске')+toggle('motion','Анимации')+
-   `<p>Индекс хранится в памяти до следующего сканирования или закрытия окна. Для поиска по всему индексу нажмите ${commandKey} + F.</p><p>Space Cleaner · ${esc(version)}</p>`);
+  const options={system:tr('systemLanguage'),en:'English',ru:'Русский'};
+  const choice=settings.language||'system';
+  const selector=`<label class="toggle language">${tr('language')}
+    <span class="select"><select data-setting="language">
+      ${Object.entries(options).map(([key,title])=>`<option value="${key}" ${key===choice?'selected':''}>${title}</option>`).join('')}
+    </select>${icon('down',16)}</span></label>`;
+  modal(tr('settings'),selector+toggle('auto',tr(home?'scanHome':'scanDrive'))+toggle('motion',tr('motion'))+
+    `<p>${tr('settingsHelp',commandKey)}</p><p>Space Cleaner · ${esc(version)}</p>`);
+}
+
+async function changeLanguage(selector) {
+  const choice=selector.value;
+  selector.disabled=true;
+  try {
+    await call('save',{...settings,language:choice});
+  } catch(error) {
+    selector.value=settings.language||'system';
+    selector.disabled=false;
+    fail(error);
+    return;
+  }
+  settings.language=choice;
+  useLanguage(choice);
+  setLabels();
+  $('#toast').hidden=true;
+  if(selector.isConnected && $('dialog').open){
+    showSettings();
+    $('[data-setting=language]').focus();
+  }
+  const oldScroll=$('#list, #sys-list')?.scrollTop;
+  const ticket=view+1;
+  await render(true);
+  if(view===ticket && oldScroll && $('#list, #sys-list'))$('#list, #sys-list').scrollTop=oldScroll;
+  // System volume labels are generated by the host. Refresh them without rescanning.
+  const next=await call('drives');
+  if(settings.language===choice){drives=next;renderSide();if($('#progress'))renderStart()}
 }
 let reviewItems=[],reviewPermanent=false;
 function review(list=[...selected.values()],permanent=false){
@@ -445,22 +492,22 @@ function review(list=[...selected.values()],permanent=false){
   const unsupported=limit===0||oversized;
   const incomplete=list.some(r=>r.skipped>0);
   const large=total>=1024**3;
-  const label=permanent?'Удалить навсегда':'В Корзину';
+  const label=permanent?tr('permanent'):tr('trash');
   let note;
   if(permanent){
-    note=incomplete?'В папке есть пропущенные объекты. Обновите папку и проверьте доступ.':
-      'Файлы будут удалены без Корзины. Отменить это действие нельзя.'+(folders?' Перед удалением проверим каждую папку. Если состав изменился, пропустим её.':'');
-  }else if(limit===0)note='На диске отключена Корзина. Для удаления без восстановления выберите «Навсегда».';
-  else if(oversized)note=`Размер объекта превышает заданный лимит Корзины (${bytes(limit)}). Уберите его из списка или выберите «Навсегда».`;
-  else if(limit&&total>limit)note=`Сумма превышает лимит Корзины (${bytes(limit)}). Старые объекты в Корзине могут быть вытеснены.`;
-  else if(large&&windows()&&limit==null)note='Windows не сообщила лимит Корзины. Крупный объект может не поместиться. В этом случае он останется на месте.';
-  else note='Место освободится после очистки Корзины.'+(limit?` Лимит Корзины — ${bytes(limit)}.`:'');
-  if(folders&&!permanent)note+=' Папки перемещаются целиком, со всем содержимым.';
-  const modes=`<div class="remove-modes"><button data-act="binMode" aria-pressed="${!permanent}">${icon('trash')}В Корзину</button><button data-act="directMode" aria-pressed="${permanent}">${icon('alert')}Навсегда</button></div>`;
-  const rows=list.map(r=>`<div data-id="${r.id}"><span>${esc(r.path)}</span><b class="${!permanent&&limit!=null&&r.size>limit?'red':''}">${bytes(r.size)}</b>${ib('unselect','x','Убрать из списка')}</div>`).join('');
+    note=incomplete?tr('partialFolder'):
+      tr('permanentNote')+(folders?' '+tr('verifyFolder'):'');
+  }else if(limit===0)note=tr('trashOff');
+  else if(oversized)note=tr('overLimit',bytes(limit));
+  else if(limit&&total>limit)note=tr('sumLimit',bytes(limit));
+  else if(large&&windows()&&limit==null)note=tr('unknownLimit');
+  else note=tr('emptyTrash')+(limit?' '+tr('limit',bytes(limit)):'');
+  if(folders&&!permanent)note+=' '+tr('moveEntire');
+  const modes=`<div class="remove-modes"><button data-act="binMode" aria-pressed="${!permanent}">${icon('trash')}${tr('trash')}</button><button data-act="directMode" aria-pressed="${permanent}">${icon('alert')}${tr('forever')}</button></div>`;
+  const rows=list.map(r=>`<div data-id="${r.id}"><span>${esc(r.path)}</span><b class="${!permanent&&limit!=null&&r.size>limit?'red':''}">${bytes(r.size)}</b>${ib('unselect','x',tr('unselect'))}</div>`).join('');
   const blocked=permanent?incomplete:unsupported;
-  modal(`Очистка · ${bytes(total)}`,modes+`<p class="notice ${permanent||blocked?'warn':''}">${esc(note)}</p><small>Выбрано объектов · ${count}</small><div class="review">${rows}</div>`,
-    btn('close','x','Отмена')+btn('commit',permanent?'alert':'trash',label,permanent?'danger':'primary',blocked?'disabled':''));
+  modal(`${tr('cleanup')} · ${bytes(total)}`,modes+`<p class="notice ${permanent||blocked?'warn':''}">${esc(note)}</p><small>${tr('itemsSelected')} · ${count}</small><div class="review">${rows}</div>`,
+    btn('close','x',tr('cancel'))+btn('commit',permanent?'alert':'trash',label,permanent?'danger':'primary',blocked?'disabled':''));
 }
 
 
@@ -469,7 +516,7 @@ async function applyUpdate(data){
   const reopened=new Set([...expanded.keys()].map(id=>entries.get(id)?.path).filter(Boolean));
   ++serial;
   generation=data.generation; stats=data.stats; current=data.current;
-  updatedAt=new Date().toLocaleTimeString('ru-RU');
+  updatedAt=new Date();
   selected.clear(); expanded.clear(); entries.clear();results=null;
   folder=await call('list',{generation,parent:current,chart:true});
   // IDs change when the index is compacted. Restore visible expansions by path.
@@ -490,7 +537,7 @@ async function applyUpdate(data){
 function job(status,cancellable=false){
   const box=$('#job');
   box.hidden=false;
-  box.innerHTML=`<span class="spinner"></span><span role="status">${esc(status)}</span>${cancellable?ib('stopRefresh','stop','Остановить обновление'):''}`;
+  box.innerHTML=`<span class="spinner"></span><span role="status">${esc(status)}</span>${cancellable?ib('stopRefresh','stop',tr('stopRefresh')):''}`;
 }
 function finishJob(timer){
   clearInterval(timer);$('#job').hidden=true;busy=false;
@@ -498,11 +545,11 @@ function finishJob(timer){
 }
 async function refreshFolder(id=current){
   if(busy||scanning||!stats)return;
-  if(selected.size&&!await ask('Обновить папку?','Текущий выбор будет сброшен. Файлы останутся на месте.','Обновить'))return;
+  if(selected.size&&!await ask(tr('refreshConfirm'),tr('clearWarning'),tr('refresh')))return;
   busy=true;
   document.body.classList.add('working');
   const label=id===current?folder.ancestors.at(-1).name:entries.get(id)?.name;
-  job('Обновляем '+label,true);
+  job(tr('refreshing',label),true);
   let polling=false;
   const timer=setInterval(async()=>{
     if(polling)return;
@@ -510,20 +557,20 @@ async function refreshFolder(id=current){
     const p=await call('progress');
     polling=false;
     const progress=$('#job [role=status]');
-    if(p&&progress&&busy)progress.textContent=`Обновляем ${label} · ${num(p.files)} файлов`;
+    if(p&&progress&&busy)progress.textContent=`${tr('refreshing',label)} · ${quantity(p.files,'files')}`;
   },240);
   try{
     const data=await call('refresh',{generation,id,current});
-    if(!data){notify('Обновление остановлено. Предыдущие результаты сохранены.');return}
+    if(!data){notify(tr('refreshStopped'));return}
     await applyUpdate(data);
-    notify(`Папка обновлена за ${num(data.ms)} мс`);
+    notify(tr('refreshed',num(data.ms)));
   }finally{finishJob(timer)}
 }
 async function removeItems(ids,permanent=false){
   if(busy)return;
   busy=true;document.body.classList.add('working');
-  const action=permanent?'Удаление навсегда':'Перемещение в Корзину';
-  job(`${action} · 0 из ${ids.length}`);
+  const action=permanent?tr('deleting'):tr('trashing');
+  job(`${action} · 0 ${tr('of')} ${ids.length}`);
   let polling=false;
   const timer=setInterval(async()=>{
     if(polling)return;
@@ -531,7 +578,7 @@ async function removeItems(ids,permanent=false){
     const n=await call('cleanupProgress');
     polling=false;
     const progress=$('#job [role=status]');
-    if(progress&&busy)progress.textContent=n===ids.length?'Обновляем размеры…':`${action} · ${n} из ${ids.length}`;
+    if(progress&&busy)progress.textContent=n===ids.length?tr('updatingSizes'):`${action} · ${n} ${tr('of')} ${ids.length}`;
   },200);
   try{
     const cmd=permanent?'deleteFiles':'trash';
@@ -539,9 +586,9 @@ async function removeItems(ids,permanent=false){
     if(!data)return;
     await applyUpdate(data);
     if(data.error||data.remaining){
-      notify(data.error||`Не удалось удалить объектов — ${data.remaining}. Проверьте права доступа.`,true);
+      notify(data.error||tr('failedDelete',quantity(data.remaining,'items')),true);
     }else{
-      notify(permanent?'Файлы удалены навсегда.':'Объекты перемещены в Корзину. Место освободится после её очистки.');
+      notify(permanent?tr('deleted'):tr('trashed'));
     }
   }finally{finishJob(timer)}
 }
@@ -576,10 +623,10 @@ async function action(el) {
     case 'scan':await scan(root);break;
     case 'cancel':queuedPath=null;el.disabled=true;await call('cancel');break;
     case 'zoom':zoom=!zoom;renderChart();break;
-    case 'chartInfo':modal('Как читать карту','<p>Внутреннее кольцо показывает объекты текущей папки. Следующие два кольца показывают, что находится внутри. Чем длиннее дуга, тем больше размер.</p><p>Наведите курсор на сектор, чтобы увидеть размер. Нажмите на папку, чтобы перейти в неё, или на файл, чтобы показать его в '+manager+'. Кнопка в центре возвращает на уровень выше.</p>');break;
+    case 'chartInfo':modal(tr('mapGuide'),`<p>${tr('mapRings')}</p><p>${tr('mapActions',manager)}</p>`);break;
     case 'type':mode=key;query='';render();break;
     case 'filter':
-      popup(el,Object.entries({all:'Все файлы и папки',large:'От 100 МБ',old:'Старше года',...types}).map(([k,v])=>btn('type',k===mode?'check':k==='all'?'folder':'file',v,k===mode?'on':'',`data-key="${k}"`)).join(''));break;
+      popup(el,Object.entries({all:tr('allFiles'),large:tr('over100'),old:tr('olderYear'),...types}).map(([k,v])=>btn('type',k===mode?'check':k==='all'?'folder':'file',v,k===mode?'on':'',`data-key="${k}"`)).join(''));break;
     case 'ancestors':popup(el,folder.ancestors.map(p=>btn('enter','folder',esc(p.name),'',`data-id="${p.id}"`)).join(''));break;
     case 'reset':mode='all';query='';render();break;
     case 'enter':await enter(id);break;
@@ -588,7 +635,7 @@ async function action(el) {
     case 'more':await moreRows(id);break;
     case 'item':itemMenu(el,row);break;
     case 'details':
-      modal(row.name,details([['Путь',row.path],['Размер',bytes(row.size)],['Изменён',date(row.modified)],...(row.dir?[['Файлов',num(row.files)]]:[])]),btn('reveal','external','Показать в '+manager,'',`data-id="${row.id}"`));break;
+      modal(row.name,details([[tr('path'),row.path],[tr('size'),bytes(row.size)],[tr('modified'),date(row.modified)],...(row.dir?[[tr('files'),num(row.files)]]:[])]),btn('reveal','external',tr('reveal',manager),'',`data-id="${row.id}"`));break;
     case 'reveal':$('dialog').close();await call('reveal',{generation,id});break;
     case 'review':review();break;
     case 'unselect':
@@ -631,6 +678,7 @@ document.addEventListener('change',async event=>{
   if(el.type==='checkbox'&&!$('#toast').classList.contains('error'))$('#toast').hidden=true;
   if(el.matches('[data-menu-id],#selectMenu'))return toggleMenuSelection(el);
   const prop=el.dataset.setting;
+  if(prop==='language')return changeLanguage(el);
   if(prop){
     settings[prop]=el.checked;
     document.body.classList.toggle('still',!settings.motion);
@@ -639,13 +687,13 @@ document.addEventListener('change',async event=>{
   else if(el.id==='all'){
     const available=[...entries.values()].filter(r=>!r.blocked);
     if(el.checked && new Set([...available.map(r=>r.id),...selected.keys()]).size>500){
-      updateSelection();notify('Выберите не больше 500 объектов за один раз.',true);return;
+      updateSelection();notify(tr('max500'),true);return;
     }
     for(const row of available)el.checked?selected.set(row.id,row):selected.delete(row.id);
     drawRows();
   }else if(el.type==='checkbox'){
     const id=+el.dataset.id;
-    if(el.checked&&selected.size>=500){el.checked=false;notify('Выберите не больше 500 объектов за один раз.',true);return}
+    if(el.checked&&selected.size>=500){el.checked=false;notify(tr('max500'),true);return}
     if(el.checked)selected.set(id,entries.get(id));else selected.delete(id);
     el.closest('.row').classList.toggle('chosen',el.checked);
     updateSelection();
@@ -679,13 +727,8 @@ document.addEventListener('pointermove',e=>{
 window.addEventListener('resize',closePopups);
 async function init(){
   ({drives,settings,version,platform,home}=await call('init'));
-  if(!windows()){
-    delete titles.programs;delete titles.menu;
-    types.apps='Приложения';
-    reasons.cache='Кэш приложений';
-    categories.clean[2]='Кэш и временные файлы текущего пользователя без изменений более 7 дней. Закройте связанные приложения перед очисткой.';
-  }
-  manager=windows()?'Проводнике':platform==='macos'?'Finder':'файловом менеджере';
+  useLanguage(settings.language);
+  setLabels();
   commandKey=platform==='macos'?'⌘':'Ctrl';
   document.body.classList.toggle('still',!settings.motion);
   root=home||(drives.find(d=>d.system)||drives[0])?.path||'';

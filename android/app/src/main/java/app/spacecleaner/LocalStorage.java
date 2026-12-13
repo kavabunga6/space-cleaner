@@ -54,14 +54,17 @@ final class LocalStorage {
 
         Volume(Context c, StorageVolume volume, File dir) {
             root = dir.getAbsolutePath();
-            name = volume.isPrimary() ? "Память телефона" : volume.getDescription(c);
+            name =
+                    volume.isPrimary()
+                            ? c.getString(R.string.storage_phone)
+                            : volume.getDescription(c);
             mediaName = volume.getMediaStoreVolumeName();
             readOnly = Environment.MEDIA_MOUNTED_READ_ONLY.equals(volume.getState());
         }
     }
 
     static List<Volume> volumes(Context c) throws IOException {
-        if (!allowed()) throw new IOException("Storage access disabled");
+        if (!allowed()) throw new IOException(c.getString(R.string.storage_access_disabled));
         List<Volume> result = new ArrayList<>();
         for (StorageVolume volume : c.getSystemService(StorageManager.class).getStorageVolumes()) {
             File dir = volume.getDirectory();
@@ -76,7 +79,7 @@ final class LocalStorage {
 
     private static Volume mounted(Context c, String root) throws IOException {
         for (Volume v : volumes(c)) if (v.root.equals(root)) return v;
-        throw new IOException("Storage unavailable");
+        throw new IOException(c.getString(R.string.storage_unavailable));
     }
 
     static final class Listing {
@@ -151,7 +154,8 @@ final class LocalStorage {
         synchronized (index) {
             signal.throwIfCanceled();
             BasicFileAttributes parent = DiskScan.inspect(root, dir);
-            if (!parent.isDirectory()) throw new IOException("Expected directory");
+            if (!parent.isDirectory())
+                throw new IOException(c.getString(R.string.storage_expected_dir));
             if (force || index.get(folder) == null) {
                 var scanned =
                         DiskScan.scan(
@@ -162,7 +166,7 @@ final class LocalStorage {
                                     if (report != null) report.accept(files);
                                 });
                 signal.throwIfCanceled();
-                if (!allowed()) throw new IOException("Access revoked");
+                if (!allowed()) throw new IOException(c.getString(R.string.storage_revoked));
                 index.replace(volume, folder, scanned);
             }
             List<Entry> rows = new ArrayList<>();
@@ -190,7 +194,7 @@ final class LocalStorage {
                 }
             }
             signal.throwIfCanceled();
-            if (!allowed()) throw new IOException("Access revoked");
+            if (!allowed()) throw new IOException(c.getString(R.string.storage_revoked));
             return new Listing(
                     new Entry(dir, disk, index.get(folder), parent.lastModifiedTime().toMillis()),
                     rows);
@@ -237,28 +241,28 @@ final class LocalStorage {
         return rows;
     }
 
-    private static Path verify(Volume volume, Entry item) throws IOException {
-        if (item.directory) throw new IOException("Expected a file");
+    private static Path verify(Context c, Volume volume, Entry item) throws IOException {
+        if (item.directory) throw new IOException(c.getString(R.string.storage_expected_file));
         Path path = Paths.get(item.path);
         BasicFileAttributes live = DiskScan.inspect(Paths.get(volume.root), path);
         if (!live.isRegularFile()
                 || live.size() != item.bytes
                 || !Objects.equals(live.fileKey(), item.key)
                 || live.lastModifiedTime().toMillis() != item.modified)
-            throw new IOException("File changed");
+            throw new IOException(c.getString(R.string.storage_file_changed));
         return path;
     }
 
     static boolean remove(Context c, String volume, Entry item) throws IOException {
         Volume disk = mounted(c, volume);
         if (disk.readOnly || !item.removable) return false;
-        Path file = verify(disk, item);
+        Path file = verify(c, disk, item);
         DirectoryIndex index = indexes.computeIfAbsent(volume, key -> new DirectoryIndex());
         // A concurrent scan must see both the file and its contribution, or neither.
         synchronized (index) {
             try (DirectoryStream<Path> parent = Files.newDirectoryStream(file.getParent())) {
                 if (!allowed() || Thread.currentThread().isInterrupted()) return false;
-                verify(disk, item);
+                verify(c, disk, item);
                 if (parent instanceof SecureDirectoryStream<Path> anchored)
                     anchored.deleteFile(file.getFileName());
                 else Files.delete(file);
@@ -270,8 +274,9 @@ final class LocalStorage {
 
     static Intent open(Context c, String volume, Entry item) throws IOException {
         Volume disk = mounted(c, volume);
-        verify(disk, item);
-        if (disk.mediaName == null) throw new IOException("Volume has no media provider");
+        verify(c, disk, item);
+        if (disk.mediaName == null)
+            throw new IOException(c.getString(R.string.storage_no_provider));
         Uri collection = MediaStore.Files.getContentUri(disk.mediaName);
         String[] columns = {
             MediaStore.MediaColumns._ID,
@@ -287,7 +292,7 @@ final class LocalStorage {
                                 new String[] {item.path},
                                 null)) {
             if (rows == null || !rows.moveToFirst() || !item.path.equals(rows.getString(2)))
-                throw new IOException("File not indexed");
+                throw new IOException(c.getString(R.string.storage_not_indexed));
             Uri uri = ContentUris.withAppendedId(collection, rows.getLong(0));
             String type = rows.getString(1);
             return new Intent(Intent.ACTION_VIEW)

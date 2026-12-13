@@ -168,17 +168,30 @@ pub fn blocked(path: &str) -> bool {
 }
 
 pub fn validate(path: &Path) -> Result<(), String> {
-    let s = path.to_str().filter(|s| ordinary_path(s)).ok_or(
+    let s = path.to_str().filter(|s| ordinary_path(s)).ok_or(tr!(
         "Выберите файл или папку на локальном диске. Корни дисков и особые пути недоступны.",
-    )?;
+        "Select a file or folder on a local drive. Drive roots and special paths are not supported."
+    ))?;
     if protected(s) {
-        return Err(format!("Объект защищён от очистки — {s}"));
+        return Err(tr_format!(
+            "Объект защищён от очистки — {s}",
+            "This item is protected from cleanup — {s}"
+        ));
     }
     if unsafe { GetDriveTypeW(&HSTRING::from(&s[..3])) } != DRIVE_FIXED {
-        return Err("Для очистки нужен локальный несъёмный диск с корзиной.".into());
+        return Err(tr!(
+            "Для очистки нужен локальный несъёмный диск с корзиной.",
+            "Cleanup requires a fixed local drive with a Recycle Bin."
+        )
+        .into());
     }
 
-    let inaccessible = |e| format!("Не удалось проверить «{s}». {e}");
+    let inaccessible = |e| {
+        tr_format!(
+            "Не удалось проверить «{s}». {e}",
+            "Could not check “{s}”. {e}"
+        )
+    };
     let mut prefix = PathBuf::from(&s[..3]);
     for part in s[3..].split('\\') {
         prefix.push(part);
@@ -186,13 +199,17 @@ pub fn validate(path: &Path) -> Result<(), String> {
             .map_err(inaccessible)?
             .file_attributes();
         if attr & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-            return Err(format!(
+            return Err(tr_format!(
                 "Путь проходит через ссылку или точку подключения — {}",
+                "The path passes through a link or mount point — {}",
                 prefix.display()
             ));
         }
         if prefix == path && attr & FILE_ATTRIBUTE_SYSTEM.0 != 0 {
-            return Err(format!("Системный объект защищён от очистки — {s}"));
+            return Err(tr_format!(
+                "Системный объект защищён от очистки — {s}",
+                "This system item is protected from cleanup — {s}"
+            ));
         }
     }
     // Reject short names (PROGRA~1), substituted drives and other aliases
@@ -204,8 +221,9 @@ pub fn validate(path: &Path) -> Result<(), String> {
         .unwrap_or(&real)
         .eq_ignore_ascii_case(s)
     {
-        return Err(format!(
-            "Адрес объекта изменился. Повторите сканирование — {s}"
+        return Err(tr_format!(
+            "Адрес объекта изменился. Повторите сканирование — {s}",
+            "The item location changed. Scan again — {s}"
         ));
     }
     Ok(())
@@ -221,20 +239,41 @@ struct Outcome {
 fn shell_reason(code: HRESULT) -> String {
     let message = match code {
         COPYENGINE_E_RECYCLE_SIZE_TOO_BIG | COPYENGINE_E_FILE_TOO_LARGE => {
-            "Размер объекта превышает лимит Корзины."
+            tr!(
+                "Размер объекта превышает лимит Корзины.",
+                "The item exceeds the Recycle Bin size limit."
+            )
         }
         COPYENGINE_E_RECYCLE_FORCE_NUKE | COPYENGINE_E_RECYCLE_BIN_NOT_FOUND => {
-            "Корзина недоступна на этом диске."
+            tr!(
+                "Корзина недоступна на этом диске.",
+                "The Recycle Bin is unavailable on this drive."
+            )
         }
-        COPYENGINE_E_RECYCLE_PATH_TOO_LONG => "Путь слишком длинный для Корзины.",
-        COPYENGINE_E_SHARING_VIOLATION_SRC => "Файл занят. Закройте использующее его приложение.",
+        COPYENGINE_E_RECYCLE_PATH_TOO_LONG => tr!(
+            "Путь слишком длинный для Корзины.",
+            "The path is too long for the Recycle Bin."
+        ),
+        COPYENGINE_E_SHARING_VIOLATION_SRC => tr!(
+            "Файл занят. Закройте использующее его приложение.",
+            "This file is in use. Close the app using it."
+        ),
         COPYENGINE_E_ACCESS_DENIED_SRC
         | COPYENGINE_E_ACCESS_DENIED_DEST
         | COPYENGINE_E_ACCESSDENIED_READONLY
-        | E_ACCESSDENIED => "Нет прав для перемещения.",
-        COPYENGINE_E_PATH_NOT_FOUND_SRC => "Объект больше не существует.",
-        COPYENGINE_E_CANCELLED | COPYENGINE_E_USER_CANCELLED | E_ABORT => "Перемещение отменено.",
-        COPYENGINE_S_USER_IGNORED | COPYENGINE_S_NOT_HANDLED => "Windows пропустила объект.",
+        | E_ACCESSDENIED => tr!(
+            "Нет прав для перемещения.",
+            "You do not have permission to move this item."
+        ),
+        COPYENGINE_E_PATH_NOT_FOUND_SRC => {
+            tr!("Объект больше не существует.", "The item no longer exists.")
+        }
+        COPYENGINE_E_CANCELLED | COPYENGINE_E_USER_CANCELLED | E_ABORT => {
+            tr!("Перемещение отменено.", "Move canceled.")
+        }
+        COPYENGINE_S_USER_IGNORED | COPYENGINE_S_NOT_HANDLED => {
+            tr!("Windows пропустила объект.", "Windows skipped this item.")
+        }
         _ => return format!("{} ({code:?})", code.message().trim()),
     };
     message.into()
@@ -252,7 +291,11 @@ impl Outcome {
         }
         operation.map_err(|e| shell_reason(e.code()))?;
         if aborted.map_err(|e| shell_reason(e.code()))? || !self.approved.load(Ordering::Acquire) {
-            return Err("Windows прервала перемещение.".into());
+            return Err(tr!(
+                "Windows прервала перемещение.",
+                "Windows interrupted the move."
+            )
+            .into());
         }
         if self.destination.load(Ordering::Acquire) {
             return Ok(());
@@ -261,14 +304,22 @@ impl Outcome {
         // accept that result when the approved source really disappeared.
         match source() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!("Не удалось проверить результат. {e}")),
-            Ok(_) => Err("Объект остался на месте. Возможно, он используется.".into()),
+            Err(e) => Err(tr_format!(
+                "Не удалось проверить результат. {e}",
+                "Could not verify the result. {e}"
+            )),
+            Ok(_) => Err(tr!(
+                "Объект остался на месте. Возможно, он используется.",
+                "The item is still in place. It may be in use."
+            )
+            .into()),
         }
     }
 }
 
 #[implement(IFileOperationProgressSink)]
 struct RecycleOnly {
+    language: crate::i18n::Language,
     expected: PathBuf,
     confirmed: fs::Metadata,
     outcome: Arc<Outcome>,
@@ -295,16 +346,26 @@ impl IFileOperationProgressSink_Impl for RecycleOnly_Impl {
     fn PreDeleteItem(&self, flags: u32, item: Item<'_>) -> WinResult<()> {
         // FOFX_RECYCLEONDELETE alone is not a guarantee. A per-volume size
         // limit or a disabled bin can make the Shell plan a direct delete.
-        let failure = if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
-            Some("Корзина недоступна или объект превышает её лимит. Безвозвратное удаление не выполнялось.".to_owned())
-        } else if !item
-            .as_ref()
-            .is_some_and(|i| shell_path_matches(i, &self.expected))
-        {
-            Some("Проводник вернул другой путь. Повторите сканирование.".to_owned())
-        } else {
-            check_confirmed(&self.expected, &self.confirmed).err()
-        };
+        let failure = self.language.with(|| {
+            if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+                let reason = tr!(
+                    "Корзина недоступна или объект превышает её лимит. Безвозвратное удаление не выполнялось.",
+                    "The Recycle Bin is unavailable or the item exceeds its size limit. Nothing was permanently deleted."
+                );
+                Some(reason.to_owned())
+            } else if !item
+                .as_ref()
+                .is_some_and(|i| shell_path_matches(i, &self.expected))
+            {
+                let reason = tr!(
+                    "Проводник вернул другой путь. Повторите сканирование.",
+                    "File Explorer returned a different path. Scan again."
+                );
+                Some(reason.to_owned())
+            } else {
+                check_confirmed(&self.expected, &self.confirmed).err()
+            }
+        });
         if let Some(reason) = failure {
             let _ = self.outcome.failure.set(reason);
             return Err(E_ABORT.into());
@@ -316,7 +377,10 @@ impl IFileOperationProgressSink_Impl for RecycleOnly_Impl {
     fn PostDeleteItem(&self, _: u32, _: Item<'_>, status: HRESULT, new: Item<'_>) -> WinResult<()> {
         if status.is_err() || matches!(status, COPYENGINE_S_USER_IGNORED | COPYENGINE_S_NOT_HANDLED)
         {
-            let _ = self.outcome.failure.set(shell_reason(status));
+            let _ = self
+                .outcome
+                .failure
+                .set(self.language.with(|| shell_reason(status)));
         } else if !new.is_null() {
             self.outcome.destination.store(true, Ordering::Release);
         }
@@ -412,7 +476,11 @@ fn check_confirmed(path: &Path, confirmed: &fs::Metadata) -> Result<(), String> 
     if current.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_SYSTEM.0) != 0
         || !crate::service::same_file(&current, confirmed)
     {
-        return Err("Объект изменился. Повторите анализ.".into());
+        return Err(tr!(
+            "Объект изменился. Повторите анализ.",
+            "The item changed. Scan again."
+        )
+        .into());
     }
     Ok(())
 }
@@ -441,6 +509,7 @@ fn recycle_one(path: &Path, confirmed: &fs::Metadata, hwnd: isize) -> Result<(),
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)
             .map_err(shell_error)?;
         let guard: IFileOperationProgressSink = RecycleOnly {
+            language: crate::i18n::Language::current(),
             expected: path.to_owned(),
             confirmed: confirmed.clone(),
             outcome: outcome.clone(),
@@ -474,8 +543,9 @@ fn recycle_each(
         done.fetch_add(1, Ordering::Relaxed);
     }
     if skipped > 0 {
-        return Err(format!(
+        return Err(tr_format!(
             "В Корзину перемещено {} из {}. Пропущено {skipped}. {first_error}",
+            "Moved {} of {} to the Recycle Bin. Skipped {skipped}. {first_error}",
             paths.len() - skipped,
             paths.len()
         ));
@@ -491,11 +561,16 @@ pub fn recycle(
     done: &AtomicU64,
 ) -> Result<(), String> {
     if paths.is_empty() {
-        return Err("Выберите хотя бы один объект.".into());
+        return Err(tr!("Выберите хотя бы один объект.", "Select at least one item.").into());
     }
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
         .ok()
-        .map_err(|e| format!("Не удалось подключиться к Корзине. {e}"))?;
+        .map_err(|e| {
+            tr_format!(
+                "Не удалось подключиться к Корзине. {e}",
+                "Could not connect to the Recycle Bin. {e}"
+            )
+        })?;
     let _apartment = Apartment;
     recycle_each(paths, done, |path, confirmed| {
         recycle_one(path, confirmed, hwnd)
@@ -553,6 +628,7 @@ mod tests {
     fn vetoes_permanent_deletion_without_touching_files() {
         let outcome = Arc::new(Outcome::default());
         let sink: IFileOperationProgressSink = RecycleOnly {
+            language: crate::i18n::Language::current(),
             expected: PathBuf::from(r"D:\file.iso"),
             confirmed: fs::symlink_metadata(env::current_exe().unwrap()).unwrap(),
             outcome: outcome.clone(),
@@ -568,6 +644,7 @@ mod tests {
     fn missing_destination_is_valid_only_after_a_successful_recycle() {
         let outcome = Arc::new(Outcome::default());
         let sink: IFileOperationProgressSink = RecycleOnly {
+            language: crate::i18n::Language::current(),
             expected: PathBuf::from(r"D:\file.iso"),
             confirmed: fs::symlink_metadata(env::current_exe().unwrap()).unwrap(),
             outcome: outcome.clone(),
@@ -597,6 +674,7 @@ mod tests {
     fn locked_files_report_the_shell_error_without_aborting_the_callback() {
         let outcome = Arc::new(Outcome::default());
         let sink: IFileOperationProgressSink = RecycleOnly {
+            language: crate::i18n::Language::current(),
             expected: PathBuf::from(r"D:\file.iso"),
             confirmed: fs::symlink_metadata(env::current_exe().unwrap()).unwrap(),
             outcome: outcome.clone(),
@@ -647,6 +725,7 @@ mod tests {
             assert!(!shell_path_matches(&item, &exe.with_extension("other")));
             let outcome = Arc::new(Outcome::default());
             let sink: IFileOperationProgressSink = RecycleOnly {
+                language: crate::i18n::Language::current(),
                 confirmed: fs::symlink_metadata(&exe).unwrap(),
                 expected: exe,
                 outcome: outcome.clone(),

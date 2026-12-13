@@ -1,3 +1,4 @@
+use crate::i18n::{Language, Preference};
 #[cfg(windows)]
 use crate::system;
 use crate::{platform, recycle, scan};
@@ -18,12 +19,15 @@ use std::{
 pub struct Settings {
     auto: bool,
     motion: bool,
+    #[serde(default)]
+    language: Preference,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
             auto: true,
             motion: true,
+            language: Preference::System,
         }
     }
 }
@@ -50,10 +54,11 @@ type Response = Result<Value, String>;
 fn number(v: &Value) -> Result<u32, String> {
     v.as_u64()
         .and_then(|n| n.try_into().ok())
-        .ok_or_else(|| "Неизвестный объект.".into())
+        .ok_or_else(|| tr!("Неизвестный объект.", "Unknown item.").into())
 }
 fn string(v: &Value) -> Result<&str, String> {
-    v.as_str().ok_or_else(|| "Ожидалась строка.".into())
+    v.as_str()
+        .ok_or_else(|| tr!("Ожидалась строка.", "Expected a text value.").into())
 }
 
 // A bounded slice of the hierarchy for the radial visualization.
@@ -123,13 +128,15 @@ impl Service {
         let progress = Arc::new(scan::Progress::default());
         let generation;
         {
-            let _guard = self
-                .operation
-                .try_lock()
-                .map_err(|_| "Дождитесь завершения операции.")?;
+            let _guard = self.operation.try_lock().map_err(|_| {
+                tr!(
+                    "Дождитесь завершения операции.",
+                    "Wait for the current operation to finish."
+                )
+            })?;
             let mut s = self.state.write().unwrap();
             if s.progress.is_some() {
-                return Err("Сканирование уже идёт.".into());
+                return Err(tr!("Сканирование уже идёт.", "A scan is already running.").into());
             }
             if root.is_empty()
                 || (s.picked.as_deref() != Some(root)
@@ -137,7 +144,11 @@ impl Service {
                     && s.root != root
                     && !platform::drives().iter().any(|d| d["path"] == root))
             {
-                return Err("Выберите диск или папку заново.".into());
+                return Err(tr!(
+                    "Выберите диск или папку заново.",
+                    "Select the drive or folder again."
+                )
+                .into());
             }
             s.generation += 1;
             generation = s.generation;
@@ -160,12 +171,12 @@ impl Service {
 
     fn index<'a>(&self, state: &'a Session, args: &Value) -> Result<&'a scan::Index, String> {
         if args["generation"] != state.generation {
-            return Err("Результаты устарели.".into());
+            return Err(tr!("Результаты устарели.", "These results are out of date.").into());
         }
         state
             .index
             .as_ref()
-            .ok_or_else(|| "Сначала просканируйте диск.".into())
+            .ok_or_else(|| tr!("Сначала просканируйте диск.", "Scan a drive first.").into())
     }
 
     fn refresh(&self, args: &Value) -> Response {
@@ -175,13 +186,15 @@ impl Service {
         let (path, current) = {
             let mut s = self.state.write().unwrap();
             let index = self.index(&s, args)?;
-            let path = index.path(id).ok_or("Неизвестная папка.")?;
+            let path = index
+                .path(id)
+                .ok_or(tr!("Неизвестная папка.", "Unknown folder."))?;
             if index.find_directory(&path) != Some(id) {
-                return Err("Выберите папку.".into());
+                return Err(tr!("Выберите папку.", "Select a folder.").into());
             }
             let current = index
                 .path(number(&args["current"])?)
-                .ok_or("Неизвестная папка.")?;
+                .ok_or(tr!("Неизвестная папка.", "Unknown folder."))?;
             s.progress = Some(progress.clone());
             (path, current)
         };
@@ -192,7 +205,10 @@ impl Service {
         if progress.cancel.load(Relaxed) {
             return Ok(Value::Null);
         }
-        let index = s.index.as_mut().ok_or("Повторите анализ.")?;
+        let index = s
+            .index
+            .as_mut()
+            .ok_or(tr!("Повторите анализ.", "Scan again."))?;
         index.replace_subtree(id, fresh?)?;
         Ok(s.publish(&current, start))
     }
@@ -200,11 +216,17 @@ impl Service {
     fn cleanup(&self, args: &Value, permanent: bool) -> Response {
         self.done.store(0, Relaxed);
         if args["confirmed"] != if permanent { "deleteFiles" } else { "trash" } {
-            return Err("Не подтверждён способ очистки.".into());
+            return Err(tr!(
+                "Не подтверждён способ очистки.",
+                "Confirm the cleanup method."
+            )
+            .into());
         }
-        let ids = args["ids"].as_array().ok_or("Нет выбранных объектов.")?;
+        let ids = args["ids"]
+            .as_array()
+            .ok_or(tr!("Нет выбранных объектов.", "No items selected."))?;
         if ids.is_empty() || ids.len() > 500 {
-            return Err("Выберите от 1 до 500 объектов.".into());
+            return Err(tr!("Выберите от 1 до 500 объектов.", "Select 1 to 500 items.").into());
         }
         let mut seen = HashSet::new();
         let mut paths = Vec::new();
@@ -218,16 +240,18 @@ impl Service {
             current.push(
                 index
                     .path(number(&args["current"])?)
-                    .ok_or("Неизвестная папка.")?,
+                    .ok_or(tr!("Неизвестная папка.", "Unknown folder."))?,
             );
             for value in ids {
                 let id = number(value)?;
-                let path = index
-                    .path(id)
-                    .filter(|_| id != 0)
-                    .ok_or("Нельзя удалить корень анализа.")?;
+                let path = index.path(id).filter(|_| id != 0).ok_or(tr!(
+                    "Нельзя удалить корень анализа.",
+                    "You cannot delete the scan root."
+                ))?;
                 if !seen.insert(path.clone()) {
-                    return Err("Повторяющийся объект.".into());
+                    return Err(
+                        tr!("Повторяющийся объект.", "The same item was selected twice.").into(),
+                    );
                 }
                 let meta = match fs::symlink_metadata(&path) {
                     Ok(m) => m,
@@ -240,7 +264,11 @@ impl Service {
                     }
                 };
                 if !index.matches_file(id, &meta) {
-                    issues.push(format!("Объект изменился — {}", path.display()));
+                    issues.push(tr_format!(
+                        "Объект изменился — {}",
+                        "Item changed — {}",
+                        path.display()
+                    ));
                     continue;
                 }
                 if let Err(e) = recycle::validate(&path) {
@@ -248,11 +276,13 @@ impl Service {
                     continue;
                 }
                 if permanent {
-                    let (size, files, skipped) =
-                        index.selection_info(id).ok_or("Обновите папку.")?;
+                    let (size, files, skipped) = index
+                        .selection_info(id)
+                        .ok_or(tr!("Обновите папку.", "Refresh the folder."))?;
                     if skipped != 0 {
-                        issues.push(format!(
+                        issues.push(tr_format!(
                             "В папке есть пропущенные объекты — {}",
+                            "This folder contains skipped items — {}",
                             path.display()
                         ));
                         continue;
@@ -266,7 +296,11 @@ impl Service {
                     match verified {
                         Ok(plan) if children.is_empty() => plans.push(plan),
                         Ok(_) => {
-                            issues.push(format!("Состав папки изменился — {}", path.display()));
+                            issues.push(tr_format!(
+                                "Состав папки изменился — {}",
+                                "Folder contents changed — {}",
+                                path.display()
+                            ));
                             continue;
                         }
                         Err(e) => {
@@ -282,7 +316,11 @@ impl Service {
             .iter()
             .any(|path| path.ancestors().skip(1).any(|p| seen.contains(p)))
         {
-            return Err("Выберите папку или объекты внутри неё по отдельности.".into());
+            return Err(tr!(
+                "Выберите папку или объекты внутри неё по отдельности.",
+                "Select either the folder or individual items inside it."
+            )
+            .into());
         }
         self.done.store((ids.len() - paths.len()) as u64, Relaxed);
         let mut changed_dirs = Vec::new();
@@ -317,7 +355,10 @@ impl Service {
         }
         let start = Instant::now();
         let mut s = self.state.write().unwrap();
-        let index = s.index.as_mut().ok_or("Повторите анализ.")?;
+        let index = s
+            .index
+            .as_mut()
+            .ok_or(tr!("Повторите анализ.", "Scan again."))?;
         index.remove_subtrees(&absent)?;
         for (path, fresh) in changed_dirs {
             if let Some(id) = index.find_directory(path) {
@@ -333,31 +374,45 @@ impl Service {
     #[cfg(windows)]
     fn system_change(&self, cmd: &str, args: &Value) -> Response {
         if args["confirmed"] != cmd {
-            return Err("Подтвердите выбранное действие.".into());
+            return Err(tr!(
+                "Подтвердите выбранное действие.",
+                "Confirm the selected action."
+            )
+            .into());
         }
         let id = string(&args["id"])?;
         let backup = self.prefs.with_file_name("MenuBackups");
         // Each operation rechecks its opaque ID against current registrations.
         match cmd {
             "uninstall" => system::uninstall(id),
-            "toggleMenu" => {
-                system::set_disabled(id, args["disabled"].as_bool().ok_or("Не указан режим.")?)
-            }
+            "toggleMenu" => system::set_disabled(
+                id,
+                args["disabled"]
+                    .as_bool()
+                    .ok_or(tr!("Не указан режим.", "No mode specified."))?,
+            ),
             "removeMenu" => system::remove_menu(id, &backup),
             "restoreMenu" => system::restore_menu(id, &backup),
-            _ => Err("Неизвестная команда.".into()),
+            _ => Err(tr!("Неизвестная команда.", "Unknown command.").into()),
         }
         .map(Value::String)
     }
 
     pub fn request(&self, cmd: &str, a: &Value) -> Response {
+        Language::from_tag(a["lang"].as_str()).with(|| self.dispatch(cmd, a))
+    }
+
+    fn dispatch(&self, cmd: &str, a: &Value) -> Response {
         let _guard = match cmd {
             "trash" | "deleteFiles" | "refresh" | "pick" | "uninstall" | "toggleMenu"
-            | "removeMenu" | "restoreMenu" | "save" => Some(
-                self.operation
-                    .try_lock()
-                    .map_err(|_| "Дождитесь завершения операции.")?,
-            ),
+            | "removeMenu" | "restoreMenu" | "save" => {
+                Some(self.operation.try_lock().map_err(|_| {
+                    tr!(
+                        "Дождитесь завершения операции.",
+                        "Wait for the current operation to finish."
+                    )
+                })?)
+            }
             _ => None,
         };
         match cmd {
@@ -366,13 +421,23 @@ impl Service {
                     .ok()
                     .and_then(|b| serde_json::from_slice(&b).ok())
                     .unwrap_or_default();
-                Ok(
-                    json!({"platform":std::env::consts::OS,"home":home(),"drives":platform::drives(),"settings":settings,"version":env!("CARGO_PKG_VERSION")}),
-                )
+                // The first request knows the browser locale but has not yet
+                // received the stored preference.
+                let language = settings.language.resolve(Language::current());
+                let drives = language.with(platform::drives);
+                Ok(json!({
+                    "platform": std::env::consts::OS, "home": home(),
+                    "drives": drives, "settings": settings,
+                    "version": env!("CARGO_PKG_VERSION")
+                }))
             }
             "save" => {
-                let settings: Settings =
-                    serde_json::from_value(a.clone()).map_err(|e| e.to_string())?;
+                let settings: Settings = serde_json::from_value(a.clone()).map_err(|_| {
+                    tr!(
+                        "Проверьте параметры приложения.",
+                        "Check the application settings."
+                    )
+                })?;
                 fs::write(&self.prefs, serde_json::to_vec(&settings).unwrap())
                     .map_err(|e| e.to_string())?;
                 Ok(Value::Null)
@@ -394,9 +459,11 @@ impl Service {
                 if cmd == "cancel" {
                     p.cancel.store(true, Relaxed)
                 }
-                Ok(
-                    json!({"files":p.files.load(Relaxed),"dirs":p.dirs.load(Relaxed),"bytes":p.bytes.load(Relaxed),"skipped":p.skipped.load(Relaxed),"top":p.preview()}),
-                )
+                Ok(json!({
+                    "files": p.files.load(Relaxed), "dirs": p.dirs.load(Relaxed),
+                    "bytes": p.bytes.load(Relaxed), "skipped": p.skipped.load(Relaxed),
+                    "top": p.preview()
+                }))
             }
             "list" | "search" => {
                 let s = self.state.read().unwrap();
@@ -436,7 +503,7 @@ impl Service {
                 let path = self
                     .index(&self.state.read().unwrap(), a)?
                     .path(number(&a["id"])?)
-                    .ok_or("Файл не найден.")?;
+                    .ok_or(tr!("Файл не найден.", "File not found."))?;
                 platform::reveal(&path)?;
                 Ok(Value::Null)
             }
@@ -454,7 +521,7 @@ impl Service {
             "uninstall" | "toggleMenu" | "removeMenu" | "restoreMenu" => self.system_change(cmd, a),
             #[cfg(windows)]
             "backups" => system::menu_backups(&self.prefs.with_file_name("MenuBackups")),
-            _ => Err("Неизвестная команда.".into()),
+            _ => Err(tr!("Неизвестная команда.", "Unknown command.").into()),
         }
     }
 }
@@ -462,6 +529,41 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_is_optional_in_existing_preferences_and_scoped_to_each_request() {
+        let prefs: Settings = serde_json::from_value(json!({"auto":false,"motion":false})).unwrap();
+        assert_eq!(
+            json!(prefs),
+            json!({"auto":false,"motion":false,"language":"system"})
+        );
+        for mode in ["system", "en", "ru"] {
+            let prefs: Settings = serde_json::from_value(json!({"auto":true,"motion":false,
+                "language":mode, "lang":"en"}))
+            .unwrap();
+            assert_eq!(
+                json!(prefs),
+                json!({"auto":true,"motion":false,"language":mode})
+            );
+        }
+        let service = Service::new(0, Path::new("."));
+        assert_eq!(
+            service
+                .request("unknown", &json!({"lang":"en"}))
+                .unwrap_err(),
+            "Unknown command."
+        );
+        assert_eq!(
+            service
+                .request("unknown", &json!({"lang":"ru"}))
+                .unwrap_err(),
+            "Неизвестная команда."
+        );
+        assert_eq!(
+            service.request("unknown", &Value::Null).unwrap_err(),
+            "Неизвестная команда."
+        );
+    }
 
     #[test]
     fn refresh_and_cleanup_stay_inside_the_requested_branch() {

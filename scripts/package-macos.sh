@@ -33,6 +33,27 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/SpaceCleaner.icns"
 
+# macOS selects permission messages using the system language before the
+# web view can load the user's in-app language preference.
+resources="$app/Contents/Resources"
+mkdir -p "$resources/en.lproj" "$resources/ru.lproj"
+desktop="Space Cleaner scans your Desktop to show file sizes and remove items you choose."
+documents="Space Cleaner scans Documents to show file sizes and remove items you choose."
+downloads="Space Cleaner scans Downloads to show file sizes and remove items you choose."
+removable="Space Cleaner scans connected drives to show file sizes and remove items you choose."
+cat > "$resources/en.lproj/InfoPlist.strings" <<EN
+"NSDesktopFolderUsageDescription" = "$desktop";
+"NSDocumentsFolderUsageDescription" = "$documents";
+"NSDownloadsFolderUsageDescription" = "$downloads";
+"NSRemovableVolumesUsageDescription" = "$removable";
+EN
+cat > "$resources/ru.lproj/InfoPlist.strings" <<'RU'
+"NSDesktopFolderUsageDescription" = "Space Cleaner проверяет Рабочий стол, чтобы показать размеры файлов и удалить выбранные вами объекты.";
+"NSDocumentsFolderUsageDescription" = "Space Cleaner проверяет Документы, чтобы показать размеры файлов и удалить выбранные вами объекты.";
+"NSDownloadsFolderUsageDescription" = "Space Cleaner проверяет Загрузки, чтобы показать размеры файлов и удалить выбранные вами объекты.";
+"NSRemovableVolumesUsageDescription" = "Space Cleaner проверяет подключённые диски, чтобы показать размеры файлов и удалить выбранные вами объекты.";
+RU
+
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -46,13 +67,13 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleDevelopmentRegion</key><string>ru</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>LSMinimumSystemVersion</key><string>$min_version</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSDesktopFolderUsageDescription</key><string>Для анализа размера файлов на Рабочем столе и очистки по вашему выбору.</string>
-  <key>NSDocumentsFolderUsageDescription</key><string>Для анализа размера документов и очистки по вашему выбору.</string>
-  <key>NSDownloadsFolderUsageDescription</key><string>Для анализа размера загрузок и очистки по вашему выбору.</string>
-  <key>NSRemovableVolumesUsageDescription</key><string>Для анализа подключённого диска и очистки по вашему выбору.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>$desktop</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>$documents</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>$downloads</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>$removable</string>
 </dict>
 </plist>
 PLIST
@@ -66,6 +87,7 @@ executable="$extracted/Contents/MacOS/space-cleaner"
 test -x "$executable"
 test -s "$extracted/Contents/Resources/SpaceCleaner.icns"
 plutil -lint "$extracted/Contents/Info.plist"
+plutil -lint "$extracted/Contents/Resources/"{en,ru}.lproj/InfoPlist.strings
 lipo "$executable" -verify_arch arm64 x86_64
 codesign --verify --strict --all-architectures "$extracted"
 
