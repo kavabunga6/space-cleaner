@@ -27,20 +27,20 @@ Space Cleaner shows which folders take up the most space. Expand a folder in the
 
 ## Installation
 
-Choose a file under **Releases → Assets**. The accompanying `SHA256SUMS.txt` lists checksums for all four downloads. Before publication you can get test builds from a successful run under **Actions → Build and release → Artifacts**.
+Choose a file under **Releases → Assets**. The accompanying `SHA256SUMS.txt` lists checksums for all four downloads. Successful builds are also available under **Actions → Build and release → Artifacts**.
 
 | Platform | File | How to run |
 | --- | --- | --- |
 | Windows x64 | `SpaceCleaner-windows-x64.exe` | Run the executable. Microsoft Edge WebView2 Runtime is required. |
 | macOS 13+, Apple Silicon and Intel | `SpaceCleaner-macos-universal.zip` | Extract the archive and move `Space Cleaner.app` to Applications. |
 | Linux x86_64 | `SpaceCleaner-linux-x86_64.tar.gz` | Extract the archive and run `./space-cleaner`. The binary is built on Ubuntu 24.04 and requires GTK 3 and WebKitGTK 4.1. |
-| [Android 11+](android/README.en.md) | `SpaceCleaner-android-debug.apk` | Open the APK on your device. This is a **Debug** build with debugging enabled. |
+| [Android 11+](android/README.en.md) | `SpaceCleaner-android.apk` | Open the signed APK on your device and confirm installation. |
 
 **First launch on macOS.** The app uses an ad hoc signature without Developer ID or Apple notarization. If macOS cannot verify the developer, try opening the app once. If you trust the source, go to **System Settings → Privacy & Security → Open Anyway** and confirm. Managed Macs may restrict this option. See [Apple’s instructions](https://support.apple.com/en-us/102445).
 
 **On Android**, sort files by size, name or modification date. Long press a row to start selecting files, then tap other rows. Deleting files from the folder browser bypasses the trash after confirmation. See the [mobile guide](android/README.en.md) for screenshots and details.
 
-> GitHub Actions signs Android Debug APKs with temporary test keys. Android blocks in-place updates when the signatures differ. Uninstalling the previous app to install another build resets app settings and saved permissions.
+> If Android rejects the update because an earlier test build has a different signature, uninstall that build once and install the release APK. This resets settings and folder permissions. Future releases signed with the same key can update the app in place.
 
 ## Interface language
 
@@ -157,11 +157,11 @@ The script builds `dist/SpaceCleaner-macos-universal.zip`, extracts the archive 
 
 ### Android
 
-Install JDK 17 and Android SDK Platform 36. The [Debug APK instructions](android/README.en.md#build) include commands for Windows, macOS and Linux.
+Install JDK 17 and Android SDK Platform 36. The [APK build instructions](android/README.en.md#build) include commands for Windows, macOS and Linux.
 
 ## Releasing a version
 
-The [GitHub Actions workflow](.github/workflows/release.yml) produces **Release** builds for Windows, Linux and macOS and a **Debug** APK for Android. It requires no permanent signing keys or repository secrets.
+The [GitHub Actions workflow](.github/workflows/release.yml) builds all four apps in **Release** mode and signs the Android APK with a persistent key. See [Android release signing](android/README.en.md#release-signing).
 
 1. To test a build, choose **Actions → Build and release → Run workflow** on `main`. A successful run provides four artifacts and their checksums. Manual runs do not create releases.
 2. Check the versions in [Cargo.toml](Cargo.toml) and [android/app/build.gradle](android/app/build.gradle). Increment `versionCode` for Android updates. The tag identifies the combined release and leaves the versions in the source files unchanged.

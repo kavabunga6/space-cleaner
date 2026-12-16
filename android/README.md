@@ -4,7 +4,9 @@
 
 Версия 0.1.5 для Android 11 и новее. На первом экране видно, сколько места осталось, какие папки занимают больше всего места в медиатеке и какие ролики стоит просмотреть в первую очередь. Приложение работает локально.
 
-> **В GitHub Actions и релизах доступен только Debug APK.** Файл `SpaceCleaner-android-debug.apk` предназначен для тестирования. Отладка включена. При каждом запуске workflow Android SDK создаёт временный ключ. Если подпись отличается от установленной версии, для установки придётся удалить прежнее приложение. Настройки и разрешения на папки сбросятся. Для обновлений с одной подписью можно собирать APK локально и сохранять свой тестовый ключ.
+Скачайте подписанный файл `SpaceCleaner-android.apk` в разделе **Releases → Assets**, откройте его на телефоне и подтвердите установку. Имя пакета — `app.spacecleaner`.
+
+> Если Android отклонит обновление из-за другой подписи прежней тестовой версии, один раз удалите её и установите APK из релиза. При этом сбросятся настройки и разрешения на папки. Следующие версии с той же подписью можно устанавливать поверх текущей.
 
 <p align="center">
   <img src="docs/overview.png" width="23%" alt="Обзор">
@@ -77,8 +79,19 @@
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-В macOS и Linux выполните `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`. Готовый файл находится в `app/build/outputs/apk/debug/app-debug.apk`. [GitHub Actions](../.github/workflows/release.yml) проверяет подпись и режим отладки перед загрузкой артефакта **build-Android-Debug**. Постоянный ключ в GitHub не хранится.
+В macOS и Linux выполните `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`. Локальная сборка для разработки появится в `app/build/outputs/apk/debug/app-debug.apk`.
 
-Для локальной проверки без доступа отладчика доступна задача `:app:assemblePreview`. Она использует тот же локальный тестовый ключ. Для публикации в Google Play потребуется отдельная [релизная подпись](https://developer.android.com/studio/publish/app-signing).
+Для локальной проверки без отладчика используйте задачу `:app:assemblePreview`. Она использует тот же локальный тестовый ключ.
+
+### Подпись релизов
+
+[GitHub Actions](../.github/workflows/release.yml) собирает APK в режиме **Release**, подписывает его с помощью `apksigner` и проверяет подпись перед загрузкой `SpaceCleaner-android.apk`. Для этого нужны два секрета GitHub Actions в настройках репозитория.
+
+- `ANDROID_KEYSTORE_BASE64` — содержимое файла PKCS#12 в кодировке Base64 с ключом `space-cleaner`.
+- `ANDROID_KEYSTORE_PASSWORD` — общий пароль хранилища и ключа.
+
+Перед публикацией workflow сверяет отпечаток SHA-256 сертификата с `2bc4c91cc7ee3b280d353723dfd0b6e670664946a3ae247ac4f1e19583b4db10`. При сборке собственного форка замените этот отпечаток в workflow на отпечаток своего сертификата.
+
+Храните резервную копию хранилища и пароль вне репозитория. Для [обновлений приложения](https://developer.android.com/studio/publish/app-signing) сохраняйте один и тот же ключ и увеличивайте `versionCode` в [app/build.gradle](app/build.gradle).
 
 Приложение не запрашивает доступ к интернету. Для просмотра общей памяти используется разрешение `MANAGE_EXTERNAL_STORAGE`, для списка приложений без значка запуска — `QUERY_ALL_PACKAGES`. Перед публикацией в Google Play проверьте [условия доступа ко всем файлам](https://developer.android.com/training/data-storage/manage-all-files#google-play-notice), [правила видимости приложений](https://support.google.com/googleplay/android-developer/answer/10158779) и требования к медиатеке.

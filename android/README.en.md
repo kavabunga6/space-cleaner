@@ -4,7 +4,9 @@
 
 Version 0.1.5 runs on Android 11 and later. The home screen shows free space, the largest media folders and previews of the largest files. Analysis runs locally.
 
-> **GitHub Actions and releases provide a Debug APK only.** `SpaceCleaner-android-debug.apk` is a test build with debugging enabled. The Android SDK generates a temporary signing key on each workflow run. If signatures differ, you must uninstall the previous app before installing the new APK. This resets settings and folder permissions. To keep the same signature across updates, build locally and retain your test key.
+Download the signed `SpaceCleaner-android.apk` under **Releases → Assets**, open it on your device and confirm installation. The package name is `app.spacecleaner`.
+
+> If Android rejects the update because an earlier test build has a different signature, uninstall that build once and install the release APK. This resets settings and folder permissions. Future releases signed with the same key can update the app in place.
 
 <p align="center">
   <img src="docs/en/overview.png" width="23%" alt="Overview">
@@ -77,8 +79,19 @@ The mobile project uses Java 17 and native Android APIs. Open the directory cont
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-On macOS or Linux, run `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`. The output is `app/build/outputs/apk/debug/app-debug.apk`. [GitHub Actions](../.github/workflows/release.yml) verifies the signature and the debuggable flag before uploading the **build-Android-Debug** artifact. GitHub stores no permanent signing key.
+On macOS or Linux, run `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`. The local development build is saved to `app/build/outputs/apk/debug/app-debug.apk`.
 
-For local testing with debugging disabled, run `:app:assemblePreview`. This variant uses the same local test key. Google Play distribution requires [release signing](https://developer.android.com/studio/publish/app-signing).
+For local testing with debugging disabled, run `:app:assemblePreview`. This variant uses the same local test key.
+
+### Release signing
+
+[GitHub Actions](../.github/workflows/release.yml) builds the APK in **Release** mode, signs it with `apksigner` and verifies the signature before uploading `SpaceCleaner-android.apk`. Configure two GitHub Actions secrets in the repository settings.
+
+- `ANDROID_KEYSTORE_BASE64` — the Base64-encoded PKCS#12 keystore containing the key with alias `space-cleaner`.
+- `ANDROID_KEYSTORE_PASSWORD` — the password shared by the keystore and key.
+
+Before publishing, the workflow checks that the signing certificate has the SHA-256 fingerprint `2bc4c91cc7ee3b280d353723dfd0b6e670664946a3ae247ac4f1e19583b4db10`. For your own fork, replace this fingerprint in the workflow with the one from your certificate.
+
+Keep a backup of the keystore and its password outside the repository. For [app updates](https://developer.android.com/studio/publish/app-signing), keep the same signing key and increment `versionCode` in [app/build.gradle](app/build.gradle).
 
 The app does not request internet access. `MANAGE_EXTERNAL_STORAGE` enables shared storage browsing. `QUERY_ALL_PACKAGES` supports listing apps without launcher icons. Before distributing via Google Play, review the [all-files access policy](https://developer.android.com/training/data-storage/manage-all-files#google-play-notice), [package visibility policy](https://support.google.com/googleplay/android-developer/answer/10158779) and media permission requirements.
