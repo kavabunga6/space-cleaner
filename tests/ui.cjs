@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const read = file=>fs.readFileSync('ui/'+file,'utf8');
 const html=read('index.html').replace('/* STYLE */',()=>read('style.css'))
   .replace('<!-- LOGO -->',()=>read('mark.svg')).replace('/* I18N */',()=>read('i18n.js'))
-  .replace('/* APP */',()=>read('app.js'));
+  .replace('/* APP */',()=>read('app.js')).replace('/* CLEANUP */',()=>read('cleanup.js'));
 fs.mkdirSync('test-results',{recursive:true});
 
 function installMock(platform){
@@ -37,6 +37,38 @@ function installMock(platform){
     root.children.forEach((r,i)=>{r.name=labels[i];r.path=home+'/'+r.name});
   }
   const items=Array.from(table.values());
+  // Large enough to exercise page boundaries, exclusions and scoped subtree
+  // selection. Rust tests verify the actual filtering and file operations.
+  let matches=[],chosen=new Set(),revision=0,stopped=false;
+  const leaves=Array.from({length:625},(_,i)=>({id:5000+i,dir:false,files:1,
+    name:'cache-'+i+'.tmp',size:i===0?33*gb:400000-i,path:'Cache/Library/cache-'+i+'.tmp',reason:'temp',modified:1777000010}));
+  const summary=()=>({count:chosen.size,size:matches.reduce((n,r)=>n+(chosen.has(r.id)?r.size:0),0),
+    revision,total:matches.length,available:matches.length,protected:0,bytes:matches.reduce((n,r)=>n+r.size,0)});
+  function cleanup(cmd,a){
+    if(cmd==='cleanupOpen'){
+      matches=leaves.filter(f=>f.name.includes(a.query));chosen.clear();revision=0;stopped=false;
+    }
+    if(cmd==='cleanupClose')return null;
+    if(cmd==='cleanupStop'){stopped=true;return null}
+    if(cmd==='cleanupProgress')return 8;
+    const subtree=id=>id===0?matches:[3010,3011].includes(id)?matches.slice(0,600):matches.filter(f=>f.id===id);
+    const count=id=>subtree(id).filter(f=>chosen.has(f.id)).length;
+    if(cmd==='cleanupSelect'){
+      for(const row of subtree(a.id))a.checked?chosen.add(row.id):chosen.delete(row.id);
+      revision++;
+      return {summary:summary(),parents:[3010,3011].map(id=>({id,chosen:count(id)}))};
+    }
+    const group=(id,name)=>({id,name,dir:true,path:name,files:subtree(id).length,chosen:count(id),
+      size:subtree(id).reduce((n,r)=>n+r.size,0),available:subtree(id).length});
+    const review=cmd==='cleanupReview';
+    const rows=review?matches.filter(f=>chosen.has(f.id)):
+      a.parent===0?[group(3010,'Cache'),...matches.slice(600)]:
+      a.parent===3010?[group(3011,'Library')]:a.parent===3011?matches.slice(0,600):matches;
+    const limit=review?40:120;
+    const offset=Math.floor(Math.min(a.offset||0,Math.max(0,rows.length-1))/limit)*limit;
+    return {summary:summary(),offset,total:rows.length,largest:rows[0]?.size,
+      items:rows.slice(offset,offset+limit).map(r=>r.dir?r:{...r,available:1,chosen:+chosen.has(r.id)})};
+  }
   const programs=names.map((name,i)=>({id:String(i),name:i===1?'Программа с очень длинным названием для проверки границ':name,publisher:'Издатель',version:'1.2.3',installed:'2026-03-16',size:1024**3,method:i%2?'exe':'settings',target:'C:\\Uninstall.exe'}));
   const menu=programs.map((p,i)=>({...p,canToggle:true,canRemove:true,scope:'Для файлов и папок',state:['broken','ok','unknown','disabled'][i%4],detail:'Файл не найден',registry:'HKCU\\Example',kind:'command'}));
   window.removeRegistration=id=>{
@@ -46,6 +78,11 @@ function installMock(platform){
   window.ipc={postMessage:payload=>{
     const {seq,cmd,args}=JSON.parse(payload);
     window.calls.push({cmd,args});
+    if(cmd.startsWith('cleanup')){
+      const data=cleanup(cmd,args);
+      setTimeout(()=>window.receive(seq,data),4);
+      return;
+    }
     if(cmd==='uninstall'){
       // Simulate one silent uninstaller, others keep their entry until Windows changes it.
       if(args.id==='3')window.removeRegistration('3');
@@ -54,7 +91,11 @@ function installMock(platform){
     }
     const parent=table.get(args.parent);
     const found=items.filter(t=>!t.dir&&t.name.toLowerCase().includes((args.query||'').toLowerCase())).map(t=>({...t,reason:'temp'}));
-    const result={stats,generation:2,current:args.current,ms:126,remaining:0,error:''};
+    const result={stats,generation:2,current:args.current,ms:126,remaining:0,error:'',removed:args.count,processed:args.count,skipped:0};
+    if(args.token&&window.slowDelete){
+      setTimeout(()=>window.receive(seq,{...result,cancelled:stopped,processed:8,removed:8}),600);
+      return;
+    }
     const data={save:null,refresh:result,trash:result,deleteFiles:result,backups:[{...menu[0],id:'backup'}],toggleMenu:'Готово',removeMenu:'Готово',restoreMenu:'Готово',init:{platform,home,settings:{motion:false,auto:true},drives,version:'test'},scan:{generation:1,stats,ms:17530},drives,programs,menu,
       list:parent&&{ancestors:[root,...(parent.id?[parent]:[])],branches:parent.children,items:parent.children,total:parent.children.length},
       search:{total:found.length,items:found.slice(args.offset||0,(args.offset||0)+120)}};
@@ -94,13 +135,24 @@ async function test(){
           const visible=el=>el.getBoundingClientRect().width>0;
           const problems=[];
           const rect=el=>el.getBoundingClientRect();
-          for(const row of document.querySelectorAll('header .actions,.toolbar,.suggestions,dialog .actions,.entry-actions,#menu-selection,.remove-modes')){
-            const controls=[...row.querySelectorAll(':scope > button,:scope > .search,:scope > .select')].filter(visible);
+          for(const row of document.querySelectorAll('header .actions,.toolbar,.view-switch,.review-pages,.suggestions,dialog .actions,.entry-actions,#menu-selection,.remove-modes')){
+            const controls=[...row.querySelectorAll(':scope > button,:scope > .search,:scope > .select,:scope > .view-switch')].filter(visible);
             for(const r of controls.map(rect)){
               const a=rect(controls[0]);
               if(Math.abs(r.y-a.y)>1||Math.abs(r.bottom-a.bottom)>1)problems.push('staggered: '+row.className);
             }
           }
+          const count=document.querySelector('.tree-head .group-count');
+          const firstCount=document.querySelector('.row .group-count');
+          const textRight=el=>{
+            const range=document.createRange();
+            range.selectNodeContents(el);
+            return rect(range).right;
+          };
+          if(count&&firstCount&&Math.abs(textRight(count)-textRight(firstCount))>1)
+            problems.push('folder count column alignment');
+          const commit=document.querySelector('dialog[open] [data-act=commit]');
+          if(commit&&rect(commit).bottom>rect(commit.closest('dialog')).bottom)problems.push('confirmation clipped');
           const setting=document.querySelector('dialog[open] .language select');
           if(setting){
             const style=getComputedStyle(setting);
@@ -166,11 +218,89 @@ async function test(){
       await p.keyboard.press('Escape');
       await p.waitForSelector('.row');
       await p.click('nav [data-key=clean]');
+      if(width===1340){
+        await p.evaluate(async()=>{
+          const first=loadCleanup();
+          await Promise.resolve();
+          await action(document.querySelector('[data-act=cleanView][data-key=tree]'));
+          await first;
+        });
+        const tokens=await p.evaluate(()=>calls.filter(c=>c.cmd==='cleanupOpen').map(c=>c.args.token));
+        assert.equal(new Set(tokens).size,tokens.length);
+        await p.click('[data-act=cleanView][data-key=files]');
+      }
       await p.waitForSelector('.cleanup .row');
+      await p.check('#all');
+      await p.waitForFunction(()=>cleanList?.summary?.count===625);
+      assert.equal(await p.locator('.row').count(),120);
+      if(width===1340){
+        // The text on the button is still "Clear selection" while the change
+        // to the file checkbox is in flight.
+        await p.evaluate(async()=>{
+          document.querySelector('.row input').click();
+          document.querySelector('[data-act=selectResults]').click();
+          await cleanList.queue;
+        });
+        assert.equal(await p.evaluate(()=>cleanList.summary.count),0);
+        await p.check('#all');
+        await p.waitForFunction(()=>cleanList.summary.count===625);
+        await p.evaluate(async()=>{
+          document.querySelector('[data-act=reviewClean]').click();
+          await Promise.resolve();
+          document.querySelector('.row input').click();
+          await cleanList.queue;
+        });
+        assert.equal(await p.locator('dialog[open]').count(),0);
+        assert.equal(await p.evaluate(()=>cleanList.summary.count),624);
+        await p.check('#all');
+        await p.waitForFunction(()=>cleanList.summary.count===625);
+      }
+      await p.click('[data-act=cleanView][data-key=tree]');
+      await p.waitForSelector('.by-folder .row');
+      assert.equal(await p.locator('.group-count').nth(1).innerText(),'600');
+      await p.click('.row[data-id="3010"] .filename');
+      await p.click('.row[data-id="3011"] [aria-expanded]');
+      await p.waitForSelector('.children .children .row');
+      await p.uncheck('.row[data-id="5001"] input');
+      await p.waitForFunction(()=>cleanList.summary.count===624);
+      assert.equal(await p.locator('input:indeterminate').count(),3);
+      await p.evaluate(()=>document.querySelector('#list').scrollTop=0);
+      await shot('folder-tree');
+      await p.click('[data-act=cleanMore][data-id="3011"]');
+      await p.waitForSelector('.row[data-id="5239"]');
+      assert.equal(await p.isChecked('.row[data-id="5239"] input'),true);
+      await p.click('[data-act=clearClean]');
+      await p.waitForFunction(()=>cleanList.summary.count===0);
+      await p.evaluate(()=>document.querySelector('#list').scrollTop=0);
+      await p.check('.row[data-id="3011"] input');
+      await p.waitForFunction(()=>cleanList.summary.count===600);
+      await p.click('[data-act=cleanView][data-key=files]');
+      await p.waitForSelector('.cleanup .row');
+      await p.click('[data-act=reviewClean]');
+      await p.waitForSelector('dialog[open] .review-pages');
+      assert.equal(await p.locator('dialog .review div').count(),40);
+      await p.click('[data-act=reviewNext]');
+      await p.waitForFunction(()=>reviewBatch.offset===40);
+      assert.ok(await p.evaluate(()=>{
+        document.querySelector('.review [data-act=unselect]').click();
+        const commit=document.querySelector('dialog [data-act=commit]');
+        commit.click();
+        return commit.disabled&&document.querySelector('dialog').open;
+      }));
+      await p.waitForFunction(()=>reviewBatch.count===599);
+      await p.click('dialog [data-act=close]');
+      await p.click('[data-act=clearClean]');
+      await p.fill('.search input','cache-3');
+      await p.waitForFunction(()=>cleanList?.summary?.total===111);
+      await p.click('[data-act=selectResults]');
+      await p.waitForFunction(()=>cleanList?.summary?.count===111);
+      await p.fill('.search input','');
+      await p.waitForFunction(()=>cleanList?.summary?.total===625&&cleanList.summary.count===0);
       await p.locator('.row input').first().check();
+      await p.waitForFunction(()=>cleanList.summary.count===1);
       await shot('cleanup');
       const longPath='Каталог/'.repeat(28)+'📷'.repeat(116)+' & backup.tmp';
-      await p.evaluate(path=>{review([{...selected.values().next().value,path,name:path.split('/').at(-1)}])},longPath);
+      await p.evaluate(path=>{review([{...entries.values().next().value,path,name:path.split('/').at(-1)}])},longPath);
       assert.match(await p.locator('.review strong').textContent(),/….*backup\.tmp$/u);
       assert.ok(await p.locator('.review div').evaluate(el=>{
         const [name,size,remove]=[...el.children].map(c=>c.getBoundingClientRect());
@@ -188,20 +318,37 @@ async function test(){
       await p.click('dialog [data-act=commit]');
       assert.equal(await p.evaluate(()=>window.calls.some(r=>['deleteFiles','trash'].includes(r.cmd))),false);
       assert.equal(await p.locator('#toast span').textContent(),await p.evaluate(()=>tr('staleSelection')));
+      await p.evaluate(()=>{generation--});
       await p.click('#toast [data-act=dismiss]');
       assert.ok(await p.evaluate(async()=>{
         const n=pending.size;
         try {await call('search',{query:'Ж'.repeat(140000)});return false}
         catch(e){return pending.size===n&&e.message===tr('requestTooLong')}
       }));
-      await p.click('[data-act=review]');
+      await p.click('[data-act=selectResults]');
+      await p.waitForFunction(()=>cleanList.summary.count===625);
+      await p.click('[data-act=cleanView][data-key=tree]');
+      await p.click('.row[data-id="3010"] .filename');
+      await p.click('.row[data-id="3011"] .filename');
+      await p.waitForSelector('.children .children .row');
+      await p.click('[data-act=reviewClean]');
+      await p.waitForSelector('dialog[open] .review-pages');
       await shot('review');
       assert.equal(await p.locator('dialog [data-act=commit]').isDisabled(),platform==='windows'&&width===790);
       await p.click('dialog [data-act=directMode]');
       await shot('permanent');
       assert.match(await p.locator('.notice').innerText(),lang==='en'?/cannot be undone/:/Отменить это действие нельзя/);
+      const stop=width===1340&&platform==='windows';
+      if(stop)await p.evaluate(()=>{window.slowDelete=true});
       await p.click('dialog [data-act=commit]');
+      if(stop)await p.click('#job [data-act=stopCleanup]');
       await p.waitForFunction(()=>window.calls.some(r=>r.cmd==='deleteFiles')&&!document.body.classList.contains('working'));
+      assert.equal(await p.evaluate(()=>window.calls.filter(r=>r.cmd==='deleteFiles').length),1);
+      const request=await p.evaluate(()=>window.calls.find(r=>r.cmd==='deleteFiles').args);
+      assert.equal(request.count,625);assert.equal(request.ids,undefined);assert.ok(request.token);
+      if(stop)assert.match(await p.locator('#toast span').textContent(),/617/);
+      assert.equal(await p.locator('.children .children .row').count(),120);
+      assert.equal(await p.locator('.row input:checked').count(),0);
       assert.equal(await p.evaluate(()=>window.calls.filter(r=>r.cmd==='scan').length),1);
       assert.equal(await p.evaluate(()=>window.calls.filter(r=>r.cmd==='trash').length),0);
       if(platform==='windows'){

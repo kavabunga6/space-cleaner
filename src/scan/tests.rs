@@ -104,6 +104,12 @@ fn legacy_listing_without_file_ids_is_read_only() {
     index.entries[1].file_id = batch.entries[0].file_id;
     assert_eq!(index.list(0, 0, 10)["items"][0]["blocked"], true);
     assert!(!index.matches_file(1, &fs::metadata(path).unwrap()));
+    index.entries[1].kind |= OLD;
+    let rows = index
+        .cleanup_selection("", "old", &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(rows.ids, [1]);
+    assert_eq!(rows.blocked, HashSet::from([1]));
 }
 
 #[cfg(windows)]
@@ -196,6 +202,135 @@ fn paging_is_stable_across_threads_and_equal_sizes() {
     }
     assert_eq!(index.list(0, usize::MAX, usize::MAX)["items"], json!([]));
     assert_eq!(index.list(0, 0, 0)["items"], json!([]));
+}
+
+// Make a flat cache and a protected sibling in memory, without touching disk.
+fn cleanup_fixture(files: u32) -> Index {
+    let mut index = Index {
+        dirs: (0..3).map(|_| Directory::default()).collect(),
+        ..Index::default()
+    };
+    let mut add = |name: &str, parent, kind, size| {
+        index.entries.push(Entry {
+            name_start: index.names.len() as u32,
+            parent,
+            kind,
+            size,
+            signature: signature(name),
+            #[cfg(windows)]
+            file_id: (index.entries.len() as u128 + 1).to_le_bytes(),
+            ..Entry::default()
+        });
+        index.names.push_str(name);
+    };
+    add(if cfg!(windows) { "D:\\" } else { "/" }, 0, FOLDER, 0);
+    add("Кэш", 0, FOLDER + 1, 0);
+    add(
+        if cfg!(windows) { "Windows" } else { "usr" },
+        0,
+        FOLDER + 2,
+        0,
+    );
+    add("top.tmp", 0, TEMP | OLD, 1);
+    add("protected.tmp", 2, TEMP | OLD, 17);
+    for i in 0..files {
+        let flags = match i % 4 {
+            0 => CACHE | OLD,
+            1 => TEMP | LARGE,
+            2 => TEMP | OLD | LARGE,
+            _ => CACHE,
+        };
+        add(
+            &format!("Отчёт-{i:06}.tmp"),
+            1,
+            flags,
+            u64::from(i % 37 + 1),
+        );
+    }
+    index.aggregate(None).unwrap();
+    index
+}
+
+#[test]
+fn cleanup_uses_search_filters_and_keeps_protected_files_visible() {
+    let index = cleanup_fixture(12);
+    let cancel = AtomicBool::new(false);
+    for mode in ["clean", "old", "large"] {
+        for query in [
+            "",
+            " ОТЧЁТ-0 ",
+            "кэш/",
+            "КЭШ/отч",
+            "кэш/чёт",
+            "top.tmp",
+            "missing",
+        ] {
+            let rows = index.cleanup_selection(query, mode, &cancel).unwrap();
+            let search = index.search(query, mode, 0, 120);
+            assert_eq!(search, index.cleanup_page(&rows.ids, 0, 120, mode));
+            let items = search["items"].as_array().unwrap();
+            assert_eq!(
+                rows.bytes,
+                items
+                    .iter()
+                    .map(|r| r["size"].as_u64().unwrap())
+                    .sum::<u64>()
+            );
+            let protected: HashSet<_> = rows
+                .ids
+                .iter()
+                .copied()
+                .filter(|&id| crate::recycle::blocked(&index.full_path(id)))
+                .collect();
+            assert_eq!(rows.blocked, protected);
+            assert_eq!(rows.blocked.contains(&4), rows.ids.contains(&4));
+        }
+    }
+    assert_eq!(index.parent_id(0), None);
+    assert_eq!(index.parent_id(3), Some(0));
+    assert_eq!(index.parent_id(5), Some(1));
+    assert_eq!(index.parent_id(u32::MAX), None);
+    let groups = index.cleanup_page(&[1, 2], 0, 1, "large");
+    assert_eq!(groups["total"], 2);
+    assert_eq!(groups["items"][0]["name"], "Кэш");
+    assert!(groups["items"][0]["dir"].as_bool().unwrap());
+    assert!(groups["items"][0].get("reason").is_none());
+    assert_eq!(index.file_size(4), Some(17));
+    assert_eq!(index.file_size(1), None);
+    assert_eq!(index.file_size(u32::MAX), None);
+    for mode in ["", "all", "video", "unknown"] {
+        assert!(index.cleanup_selection("", mode, &cancel).is_err());
+    }
+    cancel.store(true, Relaxed);
+    assert!(index.cleanup_selection("", "old", &cancel).is_err());
+    assert!(index.cleanup_selection("no hits", "old", &cancel).is_err());
+}
+
+#[test]
+fn cleanup_covers_every_page_once_in_a_large_cache() {
+    let n = 60_127;
+    let index = cleanup_fixture(n);
+    let start = std::time::Instant::now();
+    let rows = index
+        .cleanup_selection("кэш/", "clean", &AtomicBool::new(false))
+        .unwrap();
+    println!("Selected {n} indexed cache files in {:?}", start.elapsed());
+    assert_eq!(rows.ids.len(), n as usize);
+    assert_eq!(
+        rows.bytes,
+        (0..n).map(|i| u64::from(i % 37 + 1)).sum::<u64>()
+    );
+    assert!(rows.blocked.is_empty());
+    assert!(rows.ids.windows(2).all(|pair| {
+        let [a, b] = [pair[0], pair[1]];
+        let x = index.file_size(a).unwrap();
+        let y = index.file_size(b).unwrap();
+        x > y || (x == y && a < b)
+    }));
+    for offset in [0, 120, 501, 60_120, usize::MAX] {
+        let page = index.cleanup_page(&rows.ids, offset, 120, "clean");
+        assert_eq!(page, index.search("кэш/", "clean", offset, 120));
+    }
 }
 
 #[test]
@@ -488,7 +623,11 @@ fn unix_permissions_and_device_checks() {
 #[ignore]
 fn million_names() {
     let mut index = Index::default();
-    index.names.push_str(r"C:\Sample");
+    index.names.push_str(if cfg!(windows) {
+        r"C:\Sample"
+    } else {
+        "/Sample"
+    });
     index.entries.push(Entry {
         kind: FOLDER,
         ..Entry::default()
@@ -511,7 +650,9 @@ fn million_names() {
             name_start: index.names.len() as u32,
             signature: signature(&name),
             size: i.wrapping_mul(2_654_435_761) as u64,
-            kind: classify::type_flag(category).unwrap(),
+            kind: classify::type_flag(category).unwrap() | if i % 4 == 3 { 0 } else { OLD },
+            #[cfg(windows)]
+            file_id: u128::from(i + 1).to_le_bytes(),
             ..Entry::default()
         });
         index.names.push_str(&name);
@@ -528,6 +669,18 @@ fn million_names() {
             assert_eq!(result["total"], 250_000);
         }
     }
+    let start = std::time::Instant::now();
+    let selection = index
+        .cleanup_selection("", "old", &AtomicBool::new(false))
+        .unwrap();
+    println!(
+        "Selected {} indexed old files in {:?}",
+        selection.ids.len(),
+        start.elapsed()
+    );
+    assert_eq!(selection.ids.len(), 750_000);
+    assert!(selection.blocked.is_empty());
+    drop(selection);
     let start = std::time::Instant::now();
     index.remove_subtrees(&[1, 500_000, 1_000_000]).unwrap();
     println!(

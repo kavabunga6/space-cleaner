@@ -184,7 +184,8 @@ async function scan(path) {
     await call('cancel');
     return;
   }
-  if (selected.size && !await ask(tr('newScan'),tr('clearWarning'),tr('continue')))return;
+  if ((selected.size||cleanList?.summary?.count) && !await ask(tr('newScan'),tr('clearWarning'),tr('continue')))return;
+  closeCleanup();
   root=path; scanning=true; cancelled=false; stats=null;progress={};began=Date.now();updatedAt='';
   selected.clear(); resetBrowse();
   render();
@@ -230,7 +231,7 @@ function summary() {
 function searchBox(placeholder) {
   return `<label class="search">${icon('search',17)}<input type="search" autocomplete="off" spellcheck="false" maxlength="512" placeholder="${placeholder}" aria-label="${placeholder}" value="${esc(query)}"><kbd>${commandKey} F</kbd></label>`;
 }
-const isSearch=()=>page==='clean'||!!query.trim()||mode!=='all';
+const isSearch=()=>!!query.trim()||mode!=='all';
 function crumbs() {
   const box=$('#crumbs');
   if(!box)return;
@@ -251,11 +252,12 @@ async function enter(id) {
   page='analysis';render();
 }
 async function updateList() {
+  if(page==='clean')return loadCleanup();
   const ticket=++serial;
   loadMore=false; results=null;
   crumbs();
   if(isSearch()) {
-    const data=await call('search',{generation,mode:page==='clean'?category:mode,query});
+    const data=await call('search',{generation,mode,query});
     if(ticket!==serial)return;
     results=data; crumbs();
   }
@@ -281,15 +283,15 @@ async function moreRows(parent) {
   const args={generation,parent,offset:list.items.length};
   loadMore=true;
   try {
-    const data=isSearch()?await call('search',{...args,mode:page==='clean'?category:mode,query}):await call('list',args);
+    const data=isSearch()?await call('search',{...args,mode,query}):await call('list',args);
     if(ticket!==serial)return;
     list.items.push(...data.items); drawRows();
   }finally{loadMore=false}
 }
 const folderIcon=open=>`<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path opacity=".74" d="M1.5 6q0-2 2-2H9l2.5 2.5h9q2 0 2 2V18h-21Z"/><path d="${open?'M1.5 18 4 9.5h20L21 19q-.4 1-2 1H3z':'M1.5 9h21v9q0 2-2 2h-17q-2 0-2-2Z'}"/></svg>`;
-function checkbox(item) {
+function checkbox(item,checked=selected.has(item.id)) {
   if(item.blocked)return `<input type="checkbox" disabled aria-label="${tr('protected')}" title="${tr('protectedHint')}">`;
-  return `<input type="checkbox" data-id="${item.id}" aria-label="${tr('select',esc(item.name))}" ${selected.has(item.id)?'checked':''}>`;
+  return `<input type="checkbox" data-id="${item.id}" aria-label="${tr('select',esc(item.name))}" ${checked?'checked':''}>`;
 }
 function drawRows(reset=false) {
   const box=$('#list');
@@ -311,8 +313,7 @@ function drawRows(reset=false) {
       const label=`<button class="filename" data-act="${dir?'enter':'details'}" title="${esc(path)}">${dir?folderIcon(opened):icon('file',19)}
         <span><b>${esc(name)}</b>${search?`<small>${esc(path)}</small>`:''}</span></button>`;
       const amount=`<span class="amount">${bytes(size)}</span>`;
-      const body=page==='clean'?`${checkbox(row)}${label}${amount}<span class="reason">${reasons[row.reason]}</span><span class="modified">${date(row.modified)}</span>`:
-        `<div class="treecell">${checkbox(row)}${expandBtn}${label}</div>${amount}
+      const body=`<div class="treecell">${checkbox(row)}${expandBtn}${label}</div>${amount}
         <span class="percent"><span class="track"><i style="width:${pc}%"></i></span>${pct(pc)}</span><span class="file-count">${dir?num(files):'—'}</span>`;
       return `<div class="row cells ${selected.has(id)?'chosen':''}" data-id="${id}" style="--indent:${Math.min(depth,6)};--color:${color}">${body}${ib('item','more',tr('actions'))}</div>`+
         (opened?`<div class="children">${rows(expanded.get(id),id,depth+1,color)}</div>`:'');
@@ -327,31 +328,13 @@ function drawRows(reset=false) {
 function updateSelection() {
   const bar=$('#selection');
   if(!bar)return;
-  const clean=page==='clean';
-  const checks=$$('#list input:not(:disabled)');
-  const all=$('#all');
-  if(all) {
-    const chosen=checks.filter(c=>c.checked).length;
-    all.disabled=!checks.length;
-    all.checked=chosen>0&&chosen===checks.length;
-    all.indeterminate=chosen>0&&chosen<checks.length;
-  }
   bar.hidden=!selected.size;
   if(!selected.size)return;
   const sum=Array.from(selected.values()).reduce((a,b)=>a+b.size,0);
   bar.innerHTML=`${ib('resetSelection','x',tr('clear'))}<span>${tr('selected',num(selected.size))} · ${bytes(sum)}</span>
     ${btn('review','trash',tr('cleanSelection'),'primary')}`;
 }
-async function renderClean() {
-  $('#page').innerHTML=`<div class="suggestions">${Object.entries(categories).map(([k,[ico,title]])=>
-    `<button data-act="category" data-key="${k}" aria-pressed="${category===k}" class="panel">
-       <span>${icon(ico,20)}${title}</span><strong>${bytes(stats[k+'Bytes'])}</strong><small>${quantity(stats[k+'Count'],'files')}</small></button>`).join('')}</div>
-    <div class="panel browser cleanup"><div class="toolbar"><p>${categories[category][2]}</p>${searchBox(tr('searchFiles'))}</div>
-      <div class="tree-head cells"><input type="checkbox" id="all" aria-label="${tr('selectShown')}" title="${tr('selectShown')}"><span>${tr('name')}</span><span>${tr('size')} ${icon('arrow',14)}</span><span class="reason">${tr('category')}</span><span class="modified">${tr('modified')}</span></div>
-      <div id="list"></div><div id="selection"></div>
-    </div>`;
-  await updateList();
-}
+/* CLEANUP */
 function empty(message) {return `<div class="empty">${icon('search',25)}${esc(message)}</div>`}
 /* SYSTEM */
 // Three concentric rings correspond to actual subdirectories and files.
@@ -486,16 +469,17 @@ async function changeLanguage(selector) {
   const next=await call('drives');
   if(settings.language===choice){drives=next;renderSide();if($('#progress'))renderStart()}
 }
-let reviewItems=[],reviewPermanent=false,reviewGeneration=0;
-function review(list=[...selected.values()],permanent=false,snapshot=generation){
+let reviewItems=[],reviewPermanent=false,reviewGeneration=0,reviewBatch=null;
+function review(list=[...selected.values()],permanent=false,snapshot=generation,batch=null){
   if(!list.length){$('dialog').close();return}
   reviewGeneration=snapshot;
+  reviewBatch=batch;
   reviewItems=list;
   reviewPermanent=permanent;
-  const folders=list.some(r=>r.dir), count=list.length;
-  const total=list.reduce((a,r)=>a+r.size,0);
+  const folders=list.some(r=>r.dir), count=batch?.count??list.length;
+  const total=batch?.summary.size??list.reduce((a,r)=>a+r.size,0);
   const limit=driveFor(root)?.binLimit;
-  const oversized=limit!=null&&list.some(r=>r.size>limit);
+  const oversized=limit!=null&&(batch?batch.largest>limit:list.some(r=>r.size>limit));
   const unsupported=limit===0||oversized;
   const incomplete=list.some(r=>r.skipped>0);
   const large=total>=1024**3;
@@ -519,14 +503,21 @@ function review(list=[...selected.values()],permanent=false,snapshot=generation)
     return `<div data-id="${r.id}"><strong>${esc(label)}</strong><b class="${!permanent&&limit!=null&&r.size>limit?'red':''}">${bytes(r.size)}</b>${ib('unselect','x',tr('unselect'))}<span>${esc(r.path)}</span></div>`;
   }).join('');
   const blocked=permanent?incomplete:unsupported;
-  modal(`${tr('cleanup')} · ${bytes(total)}`,modes+`<p class="notice ${permanent||blocked?'warn':''}">${esc(note)}</p><small>${tr('itemsSelected')} · ${count}</small><div class="review">${rows}</div>`,
+  const range=batch&&count>list.length?`<div class="review-pages">
+    ${ib('reviewPrev','back',tr('previous'),batch.offset?'':'disabled')}
+    <span>${num(batch.offset+1)}–${num(batch.offset+list.length)} ${tr('of')} ${num(count)}</span>
+    ${ib('reviewNext','right',tr('next'),batch.offset+list.length<count?'':'disabled')}</div>`:'';
+  const scope=batch?`<div class="review-scope">${categories[batch.mode][1]} · ${quantity(count,'files')}${query.trim()?' · «'+esc(query)+'»':''}</div>`:`<small>${tr('itemsSelected')} · ${num(count)}</small>`;
+  modal(`${tr('cleanup')} · ${bytes(total)}`,modes+`<p class="notice ${permanent||blocked?'warn':''}">${esc(note)}</p>${scope}${range}<div class="review">${rows}</div>`,
     btn('close','x',tr('cancel'))+btn('commit',permanent?'alert':'trash',label,permanent?'danger':'primary',blocked?'disabled':''));
 }
 
 
 async function applyUpdate(data){
+  const cleanPaths=page==='clean'&&treeMode()?cleanupPaths():null;
+  closeCleanup();
   const scroll=$('#list')?.scrollTop||0;
-  const reopened=new Set([...expanded.keys()].map(id=>entries.get(id)?.path).filter(Boolean));
+  const reopened=new Set(page==='analysis'?[...expanded.keys()].map(id=>entries.get(id)?.path).filter(Boolean):[]);
   ++serial;
   generation=data.generation; stats=data.stats; current=data.current;
   updatedAt=new Date();
@@ -552,6 +543,10 @@ async function applyUpdate(data){
     drives=await call('drives');
   } finally {
     await render();
+    if(cleanPaths?.size&&cleanList?.root){
+      await restoreCleanup(cleanList,cleanPaths);
+      drawCleanup();
+    }
     if($('#list'))$('#list').scrollTop=scroll;
   }
 }
@@ -589,12 +584,16 @@ async function refreshFolder(id=current){
     notify(tr('refreshed',num(data.ms)));
   }finally{finishJob(timer)}
 }
-async function removeItems(ids,permanent,snapshot){
+async function removeItems(ids,permanent,snapshot,batch=null){
   if(busy)return;
-  if(scanning||snapshot!==generation){notify(tr('staleSelection'),true);return}
+  if(scanning||snapshot!==generation||batch&&(batch.token!==cleanList?.token||batch.revision!==cleanList.summary.revision)){
+    notify(tr('staleSelection'),true);return;
+  }
+  const count=batch?.count??ids.length;
   busy=true;document.body.classList.add('working');
   const action=permanent?tr('deleting'):tr('trashing');
-  job(`${action} · 0 ${tr('of')} ${ids.length}`);
+  job(`${action} · 0 ${tr('of')} ${num(count)}`);
+  if(batch)$('#job').insertAdjacentHTML('beforeend',`<button data-act="stopCleanup">${icon('stop',15)}${tr('stop')}</button>`);
   const progress=$('#job [role=status]');
   let polling=false;
   const timer=setInterval(async()=>{
@@ -602,14 +601,21 @@ async function removeItems(ids,permanent,snapshot){
     polling=true;
     const n=await call('cleanupProgress');
     polling=false;
-    if(progress.isConnected&&busy)progress.textContent=n===ids.length?tr('updatingSizes'):`${action} · ${n} ${tr('of')} ${ids.length}`;
+    if(progress.isConnected&&busy&&!$('#job [data-act="stopCleanup"]:disabled'))progress.textContent=n===count?tr('updatingSizes'):`${action} · ${num(n)} ${tr('of')} ${num(count)}`;
   },200);
   try{
     const cmd=permanent?'deleteFiles':'trash';
-    const data=await call(cmd,{generation:snapshot,ids,current,confirmed:cmd});
+    const selection=batch?{token:batch.token,revision:batch.revision,mode:batch.mode,count}:{ids};
+    const data=await call(cmd,{generation:snapshot,...selection,current,confirmed:cmd});
     if(!data)return;
+    clearInterval(timer);
+    if(batch)job(tr('updatingSizes'));
     await applyUpdate(data);
-    if(data.error||data.remaining){
+    if(batch){
+      const summary=tr(permanent?'bulkDeleted':'bulkTrashed',num(data.removed),num(count));
+      const extra=[data.cancelled?tr('cleanupStopped',num(count-data.processed)):'',data.skipped?tr('bulkSkipped',num(data.skipped)):'',data.error].filter(Boolean);
+      notify([summary,...extra].join('\n'),!!extra.length);
+    }else if(data.error||data.remaining){
       notify(data.error||tr('failedDelete',quantity(data.remaining,'items')),true);
     }else{
       notify(permanent?tr('deleted'):tr('trashed'));
@@ -619,13 +625,14 @@ async function removeItems(ids,permanent,snapshot){
 
 function switchPage(key) {
   if(!Object.hasOwn(titles,key))return;
+  if(key!=='clean')closeCleanup();
   $('#toast').hidden=true;
   page=key;query='';mode='all';sysFilter='all';results=null;zoom=false;
   render();
 }
 async function action(el) {
   const {act,key}=el.dataset;
-  if(busy&&!['stopRefresh','dismiss','close','stats','chartInfo','zoom','details'].includes(act))return;
+  if(busy&&!['stopRefresh','stopCleanup','dismiss','close'].includes(act))return;
   const idx=Number(el.closest('[data-index]')?.dataset.index);
   const id=Number(el.closest('[data-id]')?.dataset.id),row=entries.get(id);
   if(windows()&&['systemDetail','uninstall','change','removeMenu','restoreMenu','enableSelected','disableSelected','removeSelected','restoreSelected'].includes(act))return systemAction(act,idx);
@@ -638,6 +645,9 @@ async function action(el) {
       if(root!==home||!stats)await scan(home);else await enter(0);break;
     case 'refreshFolder':await refreshFolder(Number.isInteger(id)?id:current);break;
     case 'stopRefresh':el.disabled=true;await call('cancel');break;
+    case 'stopCleanup':
+      el.disabled=true;$('#job [role=status]').textContent=tr('stopping');
+      await call('cleanupStop',{token:reviewBatch.token});break;
     case 'disk':
       if(page!=='analysis')switchPage('analysis');
       if(root!==drives[idx].path||!stats)await scan(drives[idx].path);
@@ -662,13 +672,30 @@ async function action(el) {
       modal(row.name,details([[tr('path'),row.path],[tr('size'),bytes(row.size)],[tr('modified'),date(row.modified)],...(row.dir?[[tr('files'),num(row.files)]]:[])]),btn('reveal','external',tr('reveal',manager),'',`data-id="${row.id}"`));break;
     case 'reveal':$('dialog').close();await call('reveal',{generation,id});break;
     case 'review':review();break;
+    case 'cleanView':
+      if(cleanView===key)return;
+      cleanView=key;await render();break;
+    case 'cleanExpand':case 'cleanMore':return cleanTask(ctx=>loadBranch(ctx,id,act==='cleanMore'));
+    case 'selectResults':case 'clearClean':{
+      // Capture what the button offered at the moment of the click.
+      const checked=act==='selectResults'&&!$('#all').checked;
+      return cleanTask(ctx=>editCleanup(ctx,0,checked));
+    }
+    case 'reviewClean':{
+      const task=cleanTask(ctx=>reviewCleanup(ctx,false,0,null,task));
+      return task;
+    }
+    case 'reviewPrev':case 'reviewNext':
+      return changeReview(el,act==='reviewPrev'?reviewBatch.offset-1:reviewBatch.offset+reviewItems.length);
     case 'unselect':
+      if(reviewBatch)return changeReview(el,reviewBatch.offset,id);
+      if(page==='clean'){$('dialog').close();return}
       selected.delete(id);drawRows();
       review(reviewItems.filter(row=>row.id!==id),reviewPermanent,reviewGeneration);break;
     case 'resetSelection':selected.clear();drawRows();break;
-    case 'binMode':case 'directMode':review(reviewItems,act==='directMode',reviewGeneration);break;
+    case 'binMode':case 'directMode':review(reviewItems,act==='directMode',reviewGeneration,reviewBatch);break;
     case 'commit':
-      $('dialog').close();await removeItems(reviewItems.map(r=>r.id),reviewPermanent,reviewGeneration);break;
+      $('dialog').close();await removeItems(reviewItems.map(r=>r.id),reviewPermanent,reviewGeneration,reviewBatch);break;
     case 'trash':case 'permanentOne':review([row],act==='permanentOne');break;
     case 'category':category=key;query='';render();break;
     case 'reload':render();break;
@@ -689,12 +716,17 @@ document.addEventListener('click',event=>{
 document.addEventListener('contextmenu',event=>{
   event.preventDefault();
   const row=event.target.closest('.row');
-  if(row&&!busy)itemMenu(row,entries.get(+row.dataset.id),event.clientX,event.clientY);
+  const item=row&&entries.get(+row.dataset.id);
+  if(item&&!busy&&!(page==='clean'&&item.dir))itemMenu(row,item,event.clientX,event.clientY);
 });
 document.addEventListener('input',event=>{
   if(event.target.type!=='search')return;
   query=event.target.value; clearTimeout(debounce);
   if(page==='programs'||page==='menu'){menuSelection.clear();return searchSystem()}
+  if(page==='clean'){
+    closeCleanup();$('#list').innerHTML='';$('#all').disabled=true;
+    $('#selection').hidden=true;$('[data-act=selectResults]').disabled=true;
+  }
   serial++;debounce=setTimeout(updateList,70);
 });
 document.addEventListener('change',async event=>{
@@ -708,13 +740,9 @@ document.addEventListener('change',async event=>{
     document.body.classList.toggle('still',!settings.motion);
     await call('save',settings);
   }else if(el.id==='sort'){sysSort=el.value;searchSystem()}
-  else if(el.id==='all'){
-    const available=[...entries.values()].filter(r=>!r.blocked);
-    if(el.checked && new Set([...available.map(r=>r.id),...selected.keys()]).size>500){
-      updateSelection();notify(tr('max500'),true);return;
-    }
-    for(const row of available)el.checked?selected.set(row.id,row):selected.delete(row.id);
-    drawRows();
+  else if(el.type==='checkbox'&&page==='clean'){
+    const id=el.id==='all'?0:+el.dataset.id,checked=el.checked;
+    return cleanTask(ctx=>editCleanup(ctx,id,checked));
   }else if(el.type==='checkbox'){
     const id=+el.dataset.id;
     if(el.checked&&selected.size>=500){el.checked=false;notify(tr('max500'),true);return}
@@ -724,7 +752,7 @@ document.addEventListener('change',async event=>{
   }
 });
 document.addEventListener('keydown',e=>{
-  if($('dialog').open)return;
+  if($('dialog').open||busy)return;
   if(e.key==='F5'||((e.ctrlKey||e.metaKey)&&e.code==='KeyR')){
     e.preventDefault();
     if(!busy&&!scanning){
@@ -738,6 +766,7 @@ document.addEventListener('keydown',e=>{
     if(!$('#menu').hidden)closePopups();
     else if(zoom){zoom=false;renderChart()}
     else if(mode!=='all'||query){query='';mode='all';render()}
+    else if(page==='clean')cleanTask(ctx=>editCleanup(ctx,0,false));
     else if(selected.size){selected.clear();drawRows()}
   }
 });

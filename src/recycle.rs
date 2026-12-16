@@ -49,24 +49,23 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 fn device_name(part: &str) -> bool {
-    let stem = part
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end()
-        .to_ascii_uppercase();
-    matches!(
-        stem.as_str(),
-        "CON" | "CONIN$" | "CONOUT$" | "PRN" | "AUX" | "NUL"
-    ) || stem
-        .strip_prefix("COM")
-        .or_else(|| stem.strip_prefix("LPT"))
-        .is_some_and(|n| {
-            matches!(
-                n,
-                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        })
+    let stem = part.split('.').next().unwrap_or_default().trim_end();
+    // Avoid allocating an uppercase String for every component of every file.
+    match stem.len() {
+        3 => ["CON", "PRN", "AUX", "NUL"]
+            .iter()
+            .any(|name| stem.eq_ignore_ascii_case(name)),
+        4 | 5 => stem.split_at_checked(3).is_some_and(|(prefix, n)| {
+            (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
+                && matches!(
+                    n,
+                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+        }),
+        6 => stem.eq_ignore_ascii_case("CONIN$"),
+        7 => stem.eq_ignore_ascii_case("CONOUT$"),
+        _ => false,
+    }
 }
 
 // Only absolute DOS paths from the index. Do not let the Shell normalize a name
@@ -89,94 +88,127 @@ fn ordinary_path(s: &str) -> bool {
         })
 }
 
-fn protected(s: &str) -> bool {
-    let lower = s.to_lowercase();
-    let path = Path::new(&lower);
-    let parts: Vec<_> = lower[3..].split('\\').collect();
-    match parts[0] {
-        "windows"
-        | "windows.old"
-        | "program files"
-        | "program files (x86)"
-        | "programdata"
-        | "windowsapps"
-        | "wpsystem"
-        | "system volume information"
-        | "$recycle.bin"
-        | "recovery"
-        | "boot"
-        | "efi"
-        | "config.msi"
-        | "bootmgr"
-        | "pagefile.sys"
-        | "swapfile.sys"
-        | "hiberfil.sys"
-        | "$windows.~bt"
-        | "$winreagent" => return true,
-        "users" if parts.len() <= 2 => return true,
-        _ => {}
-    }
-
-    // Include non-default locations. Protect the profile itself and the main
-    // shell folders, while permitting selection of individual files inside.
-    for key in [
-        "SystemRoot",
-        "ProgramFiles",
-        "ProgramFiles(x86)",
-        "ProgramW6432",
-        "ProgramData",
-    ] {
-        if let Ok(value) = env::var(key) {
-            let reserved = PathBuf::from(value.to_lowercase());
-            if path.starts_with(&reserved) || reserved.starts_with(path) {
-                return true;
-            }
-        }
-    }
-    for key in [
-        "USERPROFILE",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "PUBLIC",
-        "OneDrive",
-    ] {
-        if let Ok(value) = env::var(key) {
-            if Path::new(&value.to_lowercase()).starts_with(path) {
-                return true;
-            }
-        }
-    }
-    if let Ok(profile) = env::var("USERPROFILE") {
-        if let Ok(child) = path.strip_prefix(profile.to_lowercase()) {
-            if matches!(
-                child.to_str(),
-                Some(
-                    "desktop"
-                        | "documents"
-                        | "downloads"
-                        | "pictures"
-                        | "videos"
-                        | "music"
-                        | r"appdata\locallow"
-                )
-            ) || child.starts_with(r"appdata\local\microsoft\windows")
-                || child.starts_with(r"appdata\roaming\microsoft\windows")
-            {
-                return true;
-            }
-        }
-    }
-    let name = parts.last().copied().unwrap_or_default();
-    name.starts_with("ntuser.dat")
-        || name.starts_with("usrclass.dat")
-        || env::current_exe()
-            .is_ok_and(|exe| Path::new(&exe.to_string_lossy().to_lowercase()).starts_with(path))
+/// A path-only snapshot shared by all files in one selection. Never cache
+/// file attributes, drive types, volume IDs, canonical paths or handles here.
+pub(crate) struct Protection {
+    system: Vec<PathBuf>,
+    shell: Vec<PathBuf>,
+    profile: Option<PathBuf>,
 }
 
-// Cheap path-only guard for checkboxes. Validation against the live
-// filesystem still happens before confirmation and in the shell callback.
+impl Protection {
+    pub(crate) fn new() -> Self {
+        let location = |key| {
+            env::var(key)
+                .ok()
+                .map(|value| PathBuf::from(value.to_lowercase()))
+        };
+        let mut system: Vec<_> = [
+            "SystemRoot",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+            "ProgramData",
+        ]
+        .into_iter()
+        .filter_map(location)
+        .collect();
+        system.sort_unstable();
+        system.dedup();
+        let profile = location("USERPROFILE");
+        let mut shell: Vec<_> = ["APPDATA", "LOCALAPPDATA", "PUBLIC", "OneDrive"]
+            .into_iter()
+            .filter_map(location)
+            .collect();
+        if let Some(home) = &profile {
+            shell.push(home.clone());
+        }
+        if let Ok(exe) = env::current_exe() {
+            shell.push(PathBuf::from(exe.to_string_lossy().to_lowercase()));
+        }
+        Self {
+            system,
+            shell,
+            profile,
+        }
+    }
+
+    // Windows shell locations and the executable name are fixed at launch.
+    fn process() -> &'static Self {
+        static PROTECTION: OnceLock<Protection> = OnceLock::new();
+        PROTECTION.get_or_init(Self::new)
+    }
+
+    pub(crate) fn blocked(&self, path: &str) -> bool {
+        !ordinary_path(path) || self.protected(path)
+    }
+
+    fn protected(&self, s: &str) -> bool {
+        let lower = s.to_lowercase();
+        let path = Path::new(&lower);
+        let mut parts = lower[3..].split('\\');
+        match parts.next().unwrap_or_default() {
+            "windows"
+            | "windows.old"
+            | "program files"
+            | "program files (x86)"
+            | "programdata"
+            | "windowsapps"
+            | "wpsystem"
+            | "system volume information"
+            | "$recycle.bin"
+            | "recovery"
+            | "boot"
+            | "efi"
+            | "config.msi"
+            | "bootmgr"
+            | "pagefile.sys"
+            | "swapfile.sys"
+            | "hiberfil.sys"
+            | "$windows.~bt"
+            | "$winreagent" => return true,
+            "users" if parts.nth(1).is_none() => return true,
+            _ => {}
+        }
+
+        // Include non-default locations. Protect the shell directories and their
+        // ancestors while permitting individual files inside the directories.
+        if self
+            .system
+            .iter()
+            .any(|base| path.starts_with(base) || base.starts_with(path))
+            || self.shell.iter().any(|base| base.starts_with(path))
+        {
+            return true;
+        }
+        if let Some(profile) = &self.profile {
+            if let Ok(child) = path.strip_prefix(profile) {
+                if matches!(
+                    child.to_str(),
+                    Some(
+                        "desktop"
+                            | "documents"
+                            | "downloads"
+                            | "pictures"
+                            | "videos"
+                            | "music"
+                            | r"appdata\locallow"
+                    )
+                ) || child.starts_with(r"appdata\local\microsoft\windows")
+                    || child.starts_with(r"appdata\roaming\microsoft\windows")
+                {
+                    return true;
+                }
+            }
+        }
+        let name = lower.rsplit('\\').next().unwrap_or_default();
+        name.starts_with("ntuser.dat") || name.starts_with("usrclass.dat")
+    }
+}
+
+// Validation against the live filesystem still runs for every action.
 pub fn blocked(path: &str) -> bool {
-    !ordinary_path(path) || protected(path)
+    Protection::process().blocked(path)
 }
 
 pub fn validate(path: &Path) -> Result<(), String> {
@@ -184,7 +216,7 @@ pub fn validate(path: &Path) -> Result<(), String> {
         "Выберите файл или папку на локальном диске. Корни дисков и особые пути недоступны.",
         "Select a file or folder on a local drive. Drive roots and special paths are not supported."
     ))?;
-    if protected(s) {
+    if Protection::process().protected(s) {
         return Err(tr_format!(
             "Объект защищён от очистки — {s}",
             "This item is protected from cleanup — {s}"
@@ -647,34 +679,16 @@ fn recycle_each(
     done: &AtomicU64,
     expected_ids: &[Identity],
     mut operation: impl FnMut(&Path, &fs::Metadata, Identity) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<Vec<Result<(), String>>, String> {
     if paths.len() != expected_ids.len() {
         return Err(item_changed());
     }
-    let mut skipped = 0;
-    let mut first_error = String::new();
+    let mut results = Vec::with_capacity(paths.len());
     for ((path, confirmed), &id) in paths.iter().zip(expected_ids) {
-        if let Err(reason) = operation(path, confirmed, id) {
-            if skipped == 0 {
-                let name = path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy();
-                first_error = format!("{name} — {reason}");
-            }
-            skipped += 1;
-        }
+        results.push(operation(path, confirmed, id));
         done.fetch_add(1, Ordering::Relaxed);
     }
-    if skipped > 0 {
-        return Err(tr_format!(
-            "В Корзину перемещено {} из {}. Пропущено {skipped}. {first_error}",
-            "Moved {} of {} to the Recycle Bin. Skipped {skipped}. {first_error}",
-            paths.len() - skipped,
-            paths.len()
-        ));
-    }
-    Ok(())
+    Ok(results)
 }
 
 /// Call from an STA or a fresh worker thread, after explicit user confirmation.
@@ -685,6 +699,35 @@ pub fn recycle(
     done: &AtomicU64,
     expected_ids: &[Identity],
 ) -> Result<(), String> {
+    let results = recycle_batch(paths, hwnd, done, expected_ids)?;
+    let mut errors = paths
+        .iter()
+        .zip(results)
+        .filter_map(|((path, _), result)| result.err().map(|reason| (path, reason)));
+    let Some((path, reason)) = errors.next() else {
+        return Ok(());
+    };
+    let skipped = 1 + errors.count();
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    Err(tr_format!(
+        "В Корзину перемещено {} из {}. Пропущено {skipped}. {name} — {reason}",
+        "Moved {} of {} to the Recycle Bin. Skipped {skipped}. {name} — {reason}",
+        paths.len() - skipped,
+        paths.len()
+    ))
+}
+
+/// Preserve the order of every attempted item. Only setup errors may abort
+/// the batch before the first Shell operation is scheduled.
+pub(crate) fn recycle_batch(
+    paths: &[(PathBuf, fs::Metadata)],
+    hwnd: isize,
+    done: &AtomicU64,
+    expected_ids: &[Identity],
+) -> Result<Vec<Result<(), String>>, String> {
     if paths.is_empty() {
         return Err(tr!("Выберите хотя бы один объект.", "Select at least one item.").into());
     }
@@ -837,6 +880,8 @@ mod tests {
             r"D:\folder\name ",
             r"D:\tmp\CON.txt",
             r"D:\nul",
+            r"D:\tmp\ConIn$.log",
+            r"D:\tmp\CONOUT$",
             r"D:\Lpt².exe",
             r"D:\COM1\item",
             "D:\\bad\u{fffd}name",
@@ -845,6 +890,35 @@ mod tests {
             assert!(!ordinary_path(s), "{s}");
         }
         assert!(ordinary_path(r"D:\Фото\2026.12\Снимок.png"));
+        assert!(ordinary_path(r"D:\Фото\COM10.jpg"));
+    }
+
+    #[test]
+    fn selection_protects_custom_roots_and_exact_ancestors() {
+        let rules = Protection {
+            system: vec![r"x:\os\system".into()],
+            shell: vec![r"x:\data\home".into(), r"x:\app\viewer.exe".into()],
+            profile: Some(r"x:\data\home".into()),
+        };
+        for path in [
+            r"X:\os",
+            r"X:\os\system\cache\file.tmp",
+            r"X:\data\home",
+            r"X:\data\home\Downloads",
+            r"X:\data\home\AppData\Local\Microsoft\Windows\settings.tmp",
+            r"X:\APP",
+            r"X:\App\Viewer.exe",
+            r"X:\Data\NUL.txt",
+        ] {
+            assert!(rules.blocked(path), "{path}");
+        }
+        for path in [
+            r"X:\os\System_other\tmp.bin",
+            r"X:\data\home\Downloads\file.bin",
+            r"X:\App\viewer.exe.tmp",
+        ] {
+            assert!(!rules.blocked(path), "{path}");
+        }
     }
 
     #[test]
@@ -858,10 +932,10 @@ mod tests {
             r"C:\Users\name",
             r"C:\pagefile.sys",
         ] {
-            assert!(protected(s), "{s}");
+            assert!(blocked(s), "{s}");
         }
-        assert!(!protected(r"D:\Users\example\Downloads\file.iso"));
-        assert!(!protected(r"D:\Windows_backup\file.tmp"));
+        assert!(!blocked(r"D:\Users\example\Downloads\file.iso"));
+        assert!(!blocked(r"D:\Windows_backup\file.tmp"));
     }
 
     #[test]
@@ -943,7 +1017,7 @@ mod tests {
         let mut attempted = Vec::new();
         let ids = [(1, [1; 16]), (1, [2; 16]), (1, [3; 16]), (1, [4; 16])];
         assert!(recycle_each(&confirmed, &progress, &ids[..3], |_, _, _| unreachable!()).is_err());
-        let report = recycle_each(&confirmed, &progress, &ids, |path, original, id| {
+        let results = recycle_each(&confirmed, &progress, &ids, |path, original, id| {
             assert!(std::ptr::eq(original, &confirmed[attempted.len()].1));
             assert_eq!(id, ids[attempted.len()]);
             attempted.push(path.to_owned());
@@ -953,10 +1027,13 @@ mod tests {
                 Ok(())
             }
         })
-        .unwrap_err();
+        .unwrap();
         assert_eq!(attempted, paths);
         assert_eq!(progress.load(Ordering::Relaxed), 11);
-        assert!(report.contains("2 из 4") && report.contains("missing.tmp"));
+        assert_eq!(
+            results,
+            [Err("Пропуск".into()), Ok(()), Err("Пропуск".into()), Ok(())]
+        );
     }
 
     #[test]

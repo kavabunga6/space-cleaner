@@ -30,36 +30,28 @@ fn ordinary(path: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn temp_child(path: &Path) -> bool {
+fn verified_temp_root() -> Option<PathBuf> {
     // macOS normally gives each user /var/folders/<bucket>/<id>/T/.
-    // Only the system /var alias is accepted. A redirected TMPDIR must not
-    // grant cleanup rights to an arbitrary part of /private/var.
-    let Ok(configured) = env::var("TMPDIR") else {
-        return false;
-    };
+    // Never let a redirected TMPDIR grant access to arbitrary paths.
+    let configured = env::var("TMPDIR").ok()?;
     let configured = configured.trim_end_matches('/');
     if !ordinary(configured) {
-        return false;
+        return None;
     }
     let root = Path::new(public_name(configured));
     let root = match root.strip_prefix("/var") {
         Ok(relative) => Path::new("/private/var").join(relative),
         Err(_) => root.to_owned(),
     };
-    if !under_temp(path, &root) {
-        return false;
-    }
-    let Ok(resolved) = fs::canonicalize(&root) else {
-        return false;
-    };
-    if resolved.to_str().map(public_name) != root.to_str() {
-        return false;
+    if !root.starts_with("/private/var/folders")
+        || fs::canonicalize(&root).ok()?.to_str().map(public_name) != root.to_str()
+    {
+        return None;
     }
     // SAFETY: geteuid has no pointer arguments.
     let uid = unsafe { libc::geteuid() };
-    uid != 0
-        && fs::symlink_metadata(&root)
-            .is_ok_and(|meta| meta.is_dir() && meta.uid() == uid && meta.mode() & 0o022 == 0)
+    let meta = fs::symlink_metadata(&root).ok()?;
+    (uid != 0 && meta.is_dir() && meta.uid() == uid && meta.mode() & 0o022 == 0).then_some(root)
 }
 
 #[cfg(target_os = "macos")]
@@ -74,94 +66,130 @@ fn under_temp(path: &Path, root: &Path) -> bool {
         && path.starts_with(root)
 }
 
-fn protected(raw: &str) -> bool {
-    let lower = raw.to_lowercase();
-    let path = lower.as_str();
-    let parts: Vec<_> = path[1..].split('/').collect();
-    if parts.len() < 2 {
-        return true;
-    }
-    match parts[0] {
-        "bin" | "boot" | "dev" | "etc" | "lib" | "lib32" | "lib64" | "opt" | "proc" | "root"
-        | "sbin" | "srv" | "sys" | "usr" | "applications" | "cores" | "library" | "network"
-        | "system" | "nix" | "snap" | "lost+found" => return true,
-        "run" if parts[1] != "media" || parts.len() < 5 => return true,
-        "var" | "private" if parts[1] != "tmp" || parts.len() < 3 => {
-            #[cfg(target_os = "macos")]
-            if !temp_child(Path::new(raw)) {
-                return true;
-            }
-            #[cfg(not(target_os = "macos"))]
-            return true;
-        }
-        "users" | "home" | "volumes" | "mnt" | "media" if parts.len() <= 2 => return true,
-        _ => {}
-    }
-    if parts.windows(3).any(|p| p == [".local", "share", "trash"])
-        || parts.iter().any(|p| {
-            matches!(
-                *p,
-                ".trash"
-                    | ".trashes"
-                    | ".spotlight-v100"
-                    | ".fseventsd"
-                    | ".documentrevisions-v100"
-                    | "$recycle.bin"
-                    | "system volume information"
-                    | ".ssh"
-                    | ".gnupg"
-            ) || p.starts_with(".trash-")
-        })
-    {
-        return true;
-    }
-    let target = Path::new(path);
-    if let Ok(home) = env::var("HOME") {
-        let home = PathBuf::from(public_name(&home).to_lowercase());
-        if home.starts_with(target) {
-            return true;
-        }
-        if let Ok(child) = target.strip_prefix(&home) {
-            if matches!(
-                child.to_str(),
-                Some(
-                    "desktop"
-                        | "documents"
-                        | "downloads"
-                        | "pictures"
-                        | "public"
-                        | "music"
-                        | "movies"
-                        | "videos"
-                        | "library"
-                        | "library/caches"
-                        | "library/application support"
-                        | ".config"
-                        | ".cache"
-                        | ".local"
-                        | ".local/share"
-                )
-            ) || child.starts_with("library/keychains")
-                || child.starts_with("library/preferences")
-            {
-                return true;
-            }
-        }
-    }
-    if let Ok(data) = env::var("XDG_DATA_HOME") {
-        let trash = PathBuf::from(data.to_lowercase()).join("trash");
-        if trash.starts_with(target) || target.starts_with(trash) {
-            return true;
-        }
-    }
-    env::current_exe().is_ok_and(|exe| {
-        Path::new(&public_name(&exe.to_string_lossy()).to_lowercase()).starts_with(target)
-    })
+/// Reuse location lookups only within one listing or selection. At deletion
+/// time inspect() requests fresh paths, mount boundaries and file metadata.
+pub(crate) struct Protection {
+    home: Option<PathBuf>,
+    trash: Option<PathBuf>,
+    executable: Option<PathBuf>,
+    #[cfg(target_os = "macos")]
+    temp: std::sync::OnceLock<Option<PathBuf>>,
 }
 
-/// Cheap guard for the selection UI. The authoritative checks run at action time.
+impl Protection {
+    pub(crate) fn new() -> Self {
+        Self {
+            home: env::var("HOME")
+                .ok()
+                .map(|home| PathBuf::from(public_name(&home).to_lowercase())),
+            trash: env::var("XDG_DATA_HOME")
+                .ok()
+                .map(|data| PathBuf::from(data.to_lowercase()).join("trash")),
+            executable: env::current_exe()
+                .ok()
+                .map(|exe| PathBuf::from(public_name(&exe.to_string_lossy()).to_lowercase())),
+            #[cfg(target_os = "macos")]
+            temp: Default::default(),
+        }
+    }
+
+    pub(crate) fn blocked(&self, path: &str) -> bool {
+        !ordinary(path) || self.protected(public_name(path))
+    }
+
+    fn protected(&self, raw: &str) -> bool {
+        let lower = raw.to_lowercase();
+        let path = lower.as_str();
+        let mut parts = path[1..].split('/');
+        let (Some(first), Some(second)) = (parts.next(), parts.next()) else {
+            return true;
+        };
+        match first {
+            "bin" | "boot" | "dev" | "etc" | "lib" | "lib32" | "lib64" | "opt" | "proc"
+            | "root" | "sbin" | "srv" | "sys" | "usr" | "applications" | "cores" | "library"
+            | "network" | "system" | "nix" | "snap" | "lost+found" => return true,
+            "run" if second != "media" || parts.nth(2).is_none() => return true,
+            "var" | "private" if second != "tmp" || parts.next().is_none() => {
+                #[cfg(target_os = "macos")]
+                if !self
+                    .temp
+                    .get_or_init(verified_temp_root)
+                    .as_ref()
+                    .is_some_and(|root| under_temp(Path::new(raw), root))
+                {
+                    return true;
+                }
+                #[cfg(not(target_os = "macos"))]
+                return true;
+            }
+            "users" | "home" | "volumes" | "mnt" | "media" if parts.next().is_none() => {
+                return true
+            }
+            _ => {}
+        }
+        if path.ends_with("/.local/share/trash")
+            || path.contains("/.local/share/trash/")
+            || path[1..].split('/').any(|p| {
+                matches!(
+                    p,
+                    ".trash"
+                        | ".trashes"
+                        | ".spotlight-v100"
+                        | ".fseventsd"
+                        | ".documentrevisions-v100"
+                        | "$recycle.bin"
+                        | "system volume information"
+                        | ".ssh"
+                        | ".gnupg"
+                ) || p.starts_with(".trash-")
+            })
+        {
+            return true;
+        }
+        let target = Path::new(path);
+        if let Some(home) = &self.home {
+            if home.starts_with(target) {
+                return true;
+            }
+            if let Ok(child) = target.strip_prefix(home) {
+                if matches!(
+                    child.to_str(),
+                    Some(
+                        "desktop"
+                            | "documents"
+                            | "downloads"
+                            | "pictures"
+                            | "public"
+                            | "music"
+                            | "movies"
+                            | "videos"
+                            | "library"
+                            | "library/caches"
+                            | "library/application support"
+                            | ".config"
+                            | ".cache"
+                            | ".local"
+                            | ".local/share"
+                    )
+                ) || child.starts_with("library/keychains")
+                    || child.starts_with("library/preferences")
+                {
+                    return true;
+                }
+            }
+        }
+        self.trash
+            .as_ref()
+            .is_some_and(|trash| trash.starts_with(target) || target.starts_with(trash))
+            || self
+                .executable
+                .as_ref()
+                .is_some_and(|exe| exe.starts_with(target))
+    }
+}
+
 pub fn blocked(path: &str) -> bool {
-    !ordinary(path) || protected(public_name(path))
+    Protection::new().blocked(path)
 }
 
 fn at_or_above_mount(path: &Path, mounts: &HashSet<String>) -> bool {
@@ -348,41 +376,50 @@ fn move_checked(
 /// A batch can partially succeed.
 pub fn recycle(
     paths: &[(PathBuf, fs::Metadata)],
-    _hwnd: isize,
+    hwnd: isize,
     done: &AtomicU64,
 ) -> Result<(), String> {
+    let results = recycle_batch(paths, hwnd, done)?;
+    let mut errors = paths
+        .iter()
+        .zip(results)
+        .filter_map(|((path, _), result)| result.err().map(|reason| (path, reason)));
+    let Some((path, reason)) = errors.next() else {
+        return Ok(());
+    };
+    let skipped = 1 + errors.count();
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    Err(tr_format!(
+        "В Корзину перемещено {} из {}. Пропущено {skipped}. {name} — {reason}",
+        "Moved {} of {} to the Trash. Skipped {skipped}. {name} — {reason}",
+        paths.len() - skipped,
+        paths.len()
+    ))
+}
+
+/// Return one outcome per attempted path, including any skipped objects.
+pub(crate) fn recycle_batch(
+    paths: &[(PathBuf, fs::Metadata)],
+    _hwnd: isize,
+    done: &AtomicU64,
+) -> Result<Vec<Result<(), String>>, String> {
     if paths.is_empty() {
         return Err(tr!("Выберите хотя бы один объект.", "Select at least one item.").into());
     }
-    let mut skipped = 0;
-    let mut first_error = String::new();
+    let mut results = Vec::with_capacity(paths.len());
     for (source, expected) in paths {
         // A mount can appear inside a later selection during a long batch.
         let result = inspect(source, &volumes::mount_points()).and_then(|(path, current)| {
             check_source(&current, expected)?;
             move_checked(path, expected, move_to_trash)
         });
-        if let Err(error) = result {
-            if skipped == 0 {
-                let name = source
-                    .file_name()
-                    .unwrap_or(source.as_os_str())
-                    .to_string_lossy();
-                first_error = format!("{name} — {error}");
-            }
-            skipped += 1;
-        }
+        results.push(result);
         done.fetch_add(1, Ordering::Relaxed);
     }
-    if skipped > 0 {
-        return Err(tr_format!(
-            "В Корзину перемещено {} из {}. Пропущено {skipped}. {first_error}",
-            "Moved {} of {} to the Trash. Skipped {skipped}. {first_error}",
-            paths.len() - skipped,
-            paths.len()
-        ));
-    }
-    Ok(())
+    Ok(results)
 }
 
 #[cfg(test)]
@@ -443,6 +480,40 @@ mod tests {
         }
         assert!(!blocked("/home/test/Downloads/Файл 1.iso"));
         assert!(!blocked("/Users/test/Library/Caches/example/tmp.bin"));
+    }
+
+    #[test]
+    fn selection_protects_custom_roots_and_exact_ancestors() {
+        let rules = Protection {
+            home: Some("/data/account".into()),
+            trash: Some("/user/storage/trash".into()),
+            executable: Some("/custom/apps/viewer".into()),
+            #[cfg(target_os = "macos")]
+            temp: Default::default(),
+        };
+        for path in [
+            "/data/account",
+            "/data/account/Downloads",
+            "/data/account/.local/share/Trash",
+            "/data/account/.local/share/Trash/metadata",
+            "/data/account/Library/Keychains/user",
+            "/user/storage",
+            "/user/storage/Trash/files/a",
+            "/custom/apps/viewer",
+            "/custom/apps",
+            "/run/media/user/device",
+        ] {
+            assert!(rules.blocked(path), "{path}");
+        }
+        for path in [
+            "/data/account/Downloads/one",
+            "/data/account/.local/share/Trash-x/files",
+            "/user/storage/Trash-other/dir",
+            "/custom/apps/viewer.tmp",
+            "/run/media/user/device/file",
+        ] {
+            assert!(!rules.blocked(path), "{path}");
+        }
     }
 
     #[test]

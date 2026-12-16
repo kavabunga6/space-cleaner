@@ -216,10 +216,13 @@ pub fn prepare(
 
 fn remove_plan(plan: &Prepared) -> Result<(), String> {
     recycle::validate(&plan.nodes[0].path)?;
-    // Do a complete second check before starting a folder, then verify the
-    // exact handle at each removal. Never refresh the expected metadata.
-    for node in &plan.nodes {
-        node.unchanged()?;
+    // Validate an entire folder before removing its first child. A single
+    // regular file has no siblings to protect. remove_checked already compares
+    // the same identity and metadata on the final handle or directory fd.
+    if plan.nodes[0].meta.is_dir() {
+        for node in &plan.nodes {
+            node.unchanged()?;
+        }
     }
     for (removed, node) in plan.nodes.iter().rev().enumerate() {
         if let Err(e) = remove_checked(node) {

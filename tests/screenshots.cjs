@@ -1,4 +1,5 @@
 // Run from the repository root with Node.js, Playwright and Edge.
+// node tests/screenshots.cjs [--en] [--cleanup-only]
 // The real application UI receives synthetic data, with no system integration.
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
@@ -9,9 +10,11 @@ const html = read('index.html')
   .replace('<!-- LOGO -->', () => read('mark.svg'))
   .replace('/* I18N */', () => read('i18n.js'))
   .replace('/* APP */', () => read('app.js'))
+  .replace('/* CLEANUP */', () => read('cleanup.js'))
   .replace('/* SYSTEM */', () => read('windows.js'));
 
 const english = process.argv.includes('--en');
+const cleanupOnly = process.argv.includes('--cleanup-only');
 const output = english ? 'docs/screenshots/en' : 'docs/screenshots';
 
 function demo(english) {
@@ -75,24 +78,70 @@ function demo(english) {
     ]],
     ['ProgramData', 10, 147413, [['Package Cache', 7], ['Logs', 3]]]
   ]);
-  const stats = {
-    types, bytes: root.size, files: root.files, dirs: 84692, skipped: 37,
-    cleanCount: 1238, cleanBytes: gb(6.7), largeCount: 146, largeBytes: gb(97.4),
-    oldCount: 2846, oldBytes: gb(42.8)
-  };
+  const downloads = label('Загрузки', 'Downloads');
+  const images = downloads + label('\\Образы', '\\Disk images');
+  const series = (path, count, size) => Array.from({length: count}, (_, i) =>
+    [path + (i + 1) + '.mov', size / count, '2025-08-03']);
   const large = [
     [label('Медиатека\\Видеопроекты\\Таймлапс_4K.mov', 'Media\\Video projects\\TimeLapse_4K.mov'), 12.8, '2025-08-19'],
-    [label('Загрузки\\Образы\\StudioPack.iso', 'Downloads\\Disk images\\StudioPack.iso'), 9.6, '2025-04-23'],
+    [images + '\\StudioPack.iso', 9.6, '2025-04-23'],
     [label('Медиатека\\Фотографии\\Панорамы_2024.zip', 'Media\\Photos\\Panoramas_2024.zip'), 7.3, '2025-01-11'],
     [label('Загрузки\\Архивы\\Textures_HD.7z', 'Downloads\\Archives\\Textures_HD.7z'), 5.2, '2025-07-14'],
     [label('Медиатека\\Видеопроекты\\Фестиваль.mp4', 'Media\\Video projects\\Festival.mp4'), 4.7, '2025-06-08'],
     [label('Загрузки\\Установщики\\OrbitCAD_Setup.exe', 'Downloads\\Installers\\OrbitCAD_Setup.exe'), 3.4, '2025-02-26'],
     [label('Медиатека\\Музыка\\Записи\\Концерт.wav', 'Media\\Music\\Recordings\\LiveShow.wav'), 2.9, '2025-05-04'],
-    [label('Медиатека\\Графика\\Плакат.psd', 'Media\\Graphics\\Poster.psd'), 1.6, '2025-03-17']
+    [label('Медиатека\\Графика\\Плакат.psd', 'Media\\Graphics\\Poster.psd'), 1.6, '2025-03-17'],
+    [images + '\\SoundLibrary.iso', 1.4, '2025-05-07'],
+    [images + '\\CreativeTools.iso', 1.2, '2025-02-24'],
+    ...series(label('Медиатека\\Видеопроекты\\Исходники\\Сцена_', 'Media\\Video projects\\Footage\\Scene_'), 76, 29.1),
+    ...series(label('Проекты\\Дизайн\\Макеты\\Демо_', 'Projects\\Design\\Layouts\\Demo_'), 48, 12.2),
+    ...series(label('Проекты\\Ресурсы\\Фрагмент_', 'Projects\\Assets\\Clip_'), 12, 6)
   ].map(([relative, size, day]) => ({
     id: next++, name: relative.split('\\').pop(), size: gb(size), reason: 'large',
     path: 'C:\\' + relative, modified: Date.parse(day + 'T12:00:00Z') / 1000
-  }));
+  })).sort((a, b) => b.size - a.size);
+  const sum = rows => rows.reduce((total, row) => total + row.size, 0);
+  const stats = {
+    types, bytes: root.size, files: root.files, dirs: 84692, skipped: 37,
+    cleanCount: 1238, cleanBytes: gb(6.7), largeCount: large.length, largeBytes: sum(large),
+    oldCount: 2846, oldBytes: gb(42.8)
+  };
+  // Both views, folder totals and the selection bar use the same synthetic files.
+  const folders = new Map(), children = new Map([[0, []]]), chosen = new Set();
+  for (const file of large) {
+    let parent = 0, path = 'C:';
+    for (const name of file.path.split('\\').slice(1, -1)) {
+      path += '\\' + name;
+      if (!folders.has(path)) {
+        const folder = {id: next++, name, path, dir: true, files: 0, size: 0};
+        folders.set(path, folder);
+        children.get(parent).push(folder);
+        children.set(folder.id, []);
+      }
+      const folder = folders.get(path);
+      folder.files++;
+      folder.size += file.size;
+      parent = folder.id;
+    }
+    children.get(parent).push(file);
+  }
+  function cleanup(cmd, args) {
+    if (cmd === 'cleanupOpen') chosen.clear();
+    const matches = args.mode === 'large' ? large : [];
+    if (cmd === 'cleanupSelect') {
+      const toggle = id => children.has(id) ? children.get(id).forEach(row => toggle(row.id)) :
+        args.checked ? chosen.add(id) : chosen.delete(id);
+      toggle(args.id);
+    }
+    const count = id => children.has(id) ? children.get(id).reduce((n, row) => n + count(row.id), 0) : Number(chosen.has(id));
+    const total = stats[args.mode + 'Count'];
+    const summary = {count: chosen.size, size: sum(matches.filter(row => chosen.has(row.id))),
+      available: total, total, bytes: stats[args.mode + 'Bytes'], revision: 0};
+    if (cmd === 'cleanupSelect') return {summary, parents: [...children.keys()].map(id => ({id, chosen: count(id)}))};
+    const rows = args.parent == null ? matches : children.get(args.parent).sort((a,b) => b.size - a.size);
+    return {summary, total: rows.length, items: rows.slice(0, 120).map(row =>
+      ({...row, available: row.files || 1, chosen: count(row.id)}))};
+  }
   const programs = [
     ['FrameMill Studio', 'FrameMill Labs', '5.4.2', '2025-05-16', 27],
     ['Orbit CAD', 'Orbit Design', '12.3.0', '2025-02-26', 19],
@@ -123,12 +172,17 @@ function demo(english) {
 
   window.ipc = { postMessage(payload) {
     const { seq, cmd, args } = JSON.parse(payload);
+    if (['cleanupOpen', 'cleanupPage', 'cleanupSelect'].includes(cmd)) {
+      queueMicrotask(() => window.receive(seq, cleanup(cmd, args)));
+      return;
+    }
     const parent = args.parent === 0 ? root : root.children.find(r => r.id === args.parent);
     const values = {
       init: { platform: 'windows', drives, settings: { motion: false, auto: true } },
       scan: { stats, generation: 1, ms: 12640 }, drives, programs, menu, backups: [],
       list: parent && { ancestors: parent === root ? [root] : [root, parent],
         items: parent.children, branches: parent.children, total: parent.children.length },
+      cleanupClose: null,
       search: args.mode === 'large' ? { items: large, total: stats.largeCount } : { items: [], total: 0 }
     };
     if (!Object.hasOwn(values, cmd)) throw new Error('Unexpected request ' + cmd);
@@ -162,8 +216,8 @@ async function capture() {
         const problems = [];
         if (document.documentElement.lang !== (english ? 'en' : 'ru')) problems.push('unexpected locale');
         if (english && /\p{Script=Cyrillic}/u.test(document.body.innerText)) problems.push('untranslated text');
-        for (const group of document.querySelectorAll('header .actions,.toolbar,.suggestions,#menu-selection,.entry-actions')) {
-          const controls = [...group.querySelectorAll(':scope > button,:scope > .select,:scope > .search')]
+        for (const group of document.querySelectorAll('header .actions,.toolbar,.view-switch,.suggestions,#menu-selection,.entry-actions')) {
+          const controls = [...group.querySelectorAll(':scope > button,:scope > .select,:scope > .search,:scope > .view-switch')]
             .map(el => el.getBoundingClientRect()).filter(r => r.width);
           if (controls.some(r => Math.abs(r.top - controls[0].top) > 1 || Math.abs(r.bottom - controls[0].bottom) > 1)) {
             problems.push(group.className);
@@ -176,14 +230,26 @@ async function capture() {
       await page.screenshot({path: `${output}/${name}.png`, animations: 'disabled'});
       console.log(name, page.viewportSize());
     }
-    await page.locator('[data-act=expand]').first().click();
-    await page.waitForSelector('.children .row');
-    await shot('analysis', '.row');
+    if (!cleanupOnly) {
+      await page.locator('[data-act=expand]').first().click();
+      await page.waitForSelector('.children .row');
+      await shot('analysis', '.row');
+    }
     await page.click('nav [data-key=clean]');
     await page.click('[data-key=large]');
     await page.waitForSelector('.cleanup .row');
     for (const i of [1, 3, 5]) await page.locator('.row input').nth(i).check();
-    await shot('cleanup', '.row');
+    await shot('cleanup', '.row:nth-child(-n+8)');
+    await page.click('[data-act=cleanView][data-key=tree]');
+    const downloads = page.locator('.by-folder .row').filter({ hasText: english ? 'Downloads' : 'Загрузки' });
+    await downloads.locator('.filename').click();
+    await page.locator('.children .row .filename').first().click();
+    await page.waitForSelector('.children .children .row');
+    await downloads.locator('input').check();
+    await page.waitForSelector('.children .children .row input:checked');
+    assert.equal(await page.locator('.children .children .row input:checked').count(), 3);
+    await shot('cleanup-tree', '.row');
+    if (cleanupOnly) return;
     await page.click('nav [data-key=programs]');
     await shot('programs', '#sys-list .sys-row');
     await page.click('nav [data-key=menu]');

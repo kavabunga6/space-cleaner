@@ -1,6 +1,6 @@
 [package]
 name = "space-cleaner"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2021"
 description = "Space Cleaner — анализ дискового пространства и очистка"
 publish = false

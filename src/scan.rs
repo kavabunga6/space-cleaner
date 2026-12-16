@@ -17,7 +17,7 @@ use std::os::unix::fs::MetadataExt;
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     path::{self, Path, PathBuf, MAIN_SEPARATOR},
     sync::{
@@ -115,6 +115,23 @@ pub struct Index {
     device: u64,
 }
 
+/// One filtered snapshot. Protected rows remain visible but are never selectable.
+#[derive(Default)]
+pub(crate) struct CleanupSelection {
+    pub ids: Vec<u32>,
+    pub bytes: u64,
+    pub blocked: HashSet<u32>,
+}
+
+fn cleanup_flag(mode: &str) -> Option<u32> {
+    match mode {
+        "clean" => Some(CLEAN),
+        "large" => Some(LARGE),
+        "old" => Some(OLD),
+        _ => None,
+    }
+}
+
 impl Index {
     fn name(&self, id: u32) -> &str {
         let i = id as usize;
@@ -154,6 +171,20 @@ impl Index {
 
     pub fn stats(&self) -> Value {
         self.summary.json()
+    }
+
+    pub fn file_size(&self, id: u32) -> Option<u64> {
+        self.entries
+            .get(id as usize)
+            .filter(|entry| entry.kind < FOLDER)
+            .map(|entry| entry.size)
+    }
+
+    pub fn parent_id(&self, id: u32) -> Option<u32> {
+        self.entries
+            .get(id as usize)
+            .filter(|_| id != 0)
+            .map(|entry| entry.parent)
     }
 
     /// Indexed logical bytes, regular files and all skipped items in a selection.
@@ -267,22 +298,80 @@ impl Index {
 
     pub fn search(&self, query: &str, mode: &str, offset: usize, limit: usize) -> Value {
         let required = match mode {
-            "clean" => CLEAN,
-            "large" => LARGE,
-            "old" => OLD,
             "all" => 0,
-            other => match classify::type_flag(other) {
+            other => match cleanup_flag(other).or_else(|| classify::type_flag(other)) {
                 Some(flag) => flag,
                 None => return json!({"total": 0, "items": []}),
             },
         };
+        let mut matches = Vec::new();
+        self.visit_matches(query, required, None, |id, _| matches.push(id));
+        self.page(matches, offset, limit, required)
+    }
+
+    /// Keep IDs and totals, not paths or serialized rows, for the full selection.
+    /// Siblings are contiguous in the index, so reuse their parent path.
+    pub fn cleanup_selection(
+        &self,
+        query: &str,
+        mode: &str,
+        cancel: &AtomicBool,
+    ) -> Result<CleanupSelection, String> {
+        let required = cleanup_flag(mode).ok_or(tr!(
+            "Выберите категорию очистки.",
+            "Choose a cleanup category."
+        ))?;
+        let mut selection = CleanupSelection::default();
+        let protection = crate::recycle::Protection::new();
+        let mut parent = u32::MAX;
+        let mut path = String::new();
+        let mut prefix_len = 0;
+        self.visit_matches(query, required, Some(cancel), |id, entry| {
+            selection.ids.push(id);
+            selection.bytes = selection.bytes.saturating_add(entry.size);
+            #[cfg(windows)]
+            if entry.file_id == [0; 16] {
+                selection.blocked.insert(id);
+                return;
+            }
+            if entry.parent != parent {
+                parent = entry.parent;
+                path = self.full_path(parent);
+                if !path.ends_with(MAIN_SEPARATOR) {
+                    path.push(MAIN_SEPARATOR);
+                }
+                prefix_len = path.len();
+            }
+            path.truncate(prefix_len);
+            path.push_str(self.name(id));
+            if protection.blocked(&path) {
+                selection.blocked.insert(id);
+            }
+        });
+        let stopped = tr!("Подбор файлов отменён.", "File selection canceled.");
+        if cancel.load(Relaxed) {
+            return Err(stopped.into());
+        }
+        selection.ids = self.ordered(selection.ids, 0, usize::MAX);
+        if cancel.load(Relaxed) {
+            return Err(stopped.into());
+        }
+        Ok(selection)
+    }
+
+    fn visit_matches(
+        &self,
+        query: &str,
+        required: u32,
+        cancel: Option<&AtomicBool>,
+        mut visit: impl FnMut(u32, &Entry),
+    ) {
         #[cfg(windows)]
         let query = query.replace('/', "\\");
         let query = query.trim().to_lowercase();
         let (prefix, leaf) = query.split_at(query.rfind(MAIN_SEPARATOR).map_or(0, |i| i + 1));
         let finder = Finder::new(leaf.as_bytes());
         let mask = signature(leaf);
-        let mut matches = Vec::new();
         let mut folded = String::new();
         // Full path queries only need to examine each directory prefix once,
         // even in large flat folders. Plain queries only touch file names.
@@ -290,6 +379,9 @@ impl Index {
         let mut parent_matches = false;
         let mut prefix_matches = false;
         for (i, entry) in self.entries.iter().enumerate().skip(1) {
+            if cancel.is_some_and(|flag| flag.load(Relaxed)) {
+                break;
+            }
             if required != 0 && (entry.kind >= FOLDER || entry.kind & required == 0) {
                 continue;
             }
@@ -323,9 +415,8 @@ impl Index {
                     continue;
                 }
             }
-            matches.push(i as u32);
+            visit(i as u32, entry);
         }
-        self.page(matches, offset, limit, required)
     }
 
     fn ordered(&self, mut ids: Vec<u32>, offset: usize, limit: usize) -> Vec<u32> {
@@ -353,10 +444,24 @@ impl Index {
 
     fn page(&self, ids: Vec<u32>, offset: usize, limit: usize, mode: u32) -> Value {
         let total = ids.len();
-        let items: Vec<_> = self
-            .ordered(ids, offset, limit)
-            .into_iter()
-            .map(|id| {
+        self.rows(&self.ordered(ids, offset, limit), total, mode)
+    }
+
+    /// IDs are already ordered within the snapshot or its folder group.
+    pub fn cleanup_page(&self, ids: &[u32], offset: usize, limit: usize, mode: &str) -> Value {
+        let start = offset.min(ids.len());
+        let end = start.saturating_add(limit).min(ids.len());
+        self.rows(
+            &ids[start..end],
+            ids.len(),
+            cleanup_flag(mode).unwrap_or_default(),
+        )
+    }
+
+    fn rows(&self, ids: &[u32], total: usize, mode: u32) -> Value {
+        let items: Vec<_> = ids
+            .iter()
+            .map(|&id| {
                 let e = &self.entries[id as usize];
                 let dir = e.kind >= FOLDER;
                 let files = if dir {
@@ -371,6 +476,9 @@ impl Index {
                 #[cfg(windows)]
                 if e.file_id == [0; 16] {
                     item["blocked"] = Value::Bool(true);
+                }
+                if dir {
+                    return item;
                 }
                 let reason = match mode {
                     LARGE => "large",

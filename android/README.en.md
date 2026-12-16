@@ -2,7 +2,7 @@
 
 [Русский](README.md) · **English**
 
-Version 0.1.4 runs on Android 11 and later. The home screen shows free space, the largest media folders and previews of the largest files. Analysis runs locally.
+Version 0.1.5 runs on Android 11 and later. The home screen shows free space, the largest media folders and previews of the largest files. Analysis runs locally.
 
 > **GitHub Actions and releases provide a Debug APK only.** `SpaceCleaner-android-debug.apk` is a test build with debugging enabled. The Android SDK generates a temporary signing key on each workflow run. If signatures differ, you must uninstall the previous app before installing the new APK. This resets settings and folder permissions. To keep the same signature across updates, build locally and retain your test key.
 

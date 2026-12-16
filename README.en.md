@@ -72,14 +72,22 @@ The tree shows logical file sizes and counts each hard link separately. Compress
 - **Large files** are at least 100 MB each.
 - **Old files** were last modified more than a year ago. The modification date does not tell you when the file was last opened.
 
-Select up to 500 items and click **Clean up…**. For a single item, right-click it or open its **…** menu. Select either a folder or individual files inside it.
+In **Folders**, click a folder name or its arrow to expand the tree down to individual files. Each folder shows the total size and number of files matching the current category and search, including matches in subfolders. Each branch lists the largest items first.
+
+![Cleanup tree with a selected folder and a branch expanded to individual files](docs/screenshots/en/cleanup-tree.png)
+
+1. Check a branch or click **Select all**. The selection covers every eligible match, including collapsed branches and files beyond the first 120 rows. Protected files stay in place.
+2. Uncheck any files or subfolders you want to keep. Switching between **Files** and **Folders** preserves your selection. Changing the search or category clears it.
+3. Click **Clean up…**, review the count, total size and list of files, then confirm once. Click **Stop** during cleanup to finish the current batch and recalculate sizes. This leaves completed operations in effect.
+
+In **Cleanup**, checking a folder selects only matching files. The directories and other files stay in place. In **Disk usage**, you can select entire folders or individual items inside them, up to 500 items at a time.
 
 Confirmation applies to the scan you reviewed. If the path now points to a different item or a file's size or modification time has changed, Space Cleaner skips it. Refresh the folder and review your selection again. On Windows, items without a usable file system ID are available for inspection only.
 
 | Mode | What happens |
 | --- | --- |
-| **Move to trash** | The entire folder moves to the Recycle Bin on Windows or Trash on macOS and Linux, including any contents the scan skipped. You usually reclaim space when you empty it. On Windows, Space Cleaner checks for an explicit Recycle Bin size limit on the drive. |
-| **Permanently** | Click **Delete permanently** to bypass the Recycle Bin or Trash. Before deleting a folder, Space Cleaner checks its contents against the index. It skips folders with changes or items it could not verify. |
+| **Move to trash** | You usually reclaim space when you empty the Recycle Bin or Trash. On Windows, Space Cleaner checks for an explicit Recycle Bin size limit on the drive. If you select an entire folder in **Disk usage**, it moves with all its contents, including anything the scan skipped. |
+| **Permanently** | Click **Delete permanently** to bypass the Recycle Bin or Trash. Before deleting an entire folder in **Disk usage**, Space Cleaner checks its contents against the index. It skips folders with changes or items it could not verify. |
 
 > [!WARNING]
 > Permanent deletion cannot be undone. If a file becomes inaccessible during cleanup, some files may already have been deleted. If moving an item to the Recycle Bin or Trash fails, Space Cleaner never switches to permanent deletion automatically.

@@ -122,6 +122,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .replace("<!-- LOGO -->", include_str!("../ui/mark.svg"))
         .replace("/* I18N */", include_str!("../ui/i18n.js"))
         .replace("/* APP */", include_str!("../ui/app.js"))
+        .replace("/* CLEANUP */", include_str!("../ui/cleanup.js"))
         .replace("/* SYSTEM */", system_ui);
     // NavigateToString reports a data URL on some WebView2 releases. Allow
     // just the embedded initial document and keep the IPC bridge local.

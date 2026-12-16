@@ -1,3 +1,6 @@
+mod bulk;
+mod selection;
+
 use crate::i18n::{Language, Preference};
 #[cfg(windows)]
 use crate::system;
@@ -44,6 +47,7 @@ struct Session {
 pub struct Service {
     state: RwLock<Session>,
     done: AtomicU64,
+    selection: Mutex<selection::Workspace>,
     operation: Mutex<()>,
     hwnd: isize,
     prefs: PathBuf,
@@ -118,6 +122,7 @@ impl Service {
         Self {
             state: RwLock::default(),
             done: AtomicU64::default(),
+            selection: Mutex::default(),
             operation: Mutex::new(()),
             hwnd,
             prefs: dir.join("preferences.json"),
@@ -152,6 +157,7 @@ impl Service {
             }
             s.generation += 1;
             generation = s.generation;
+            self.selection.lock().unwrap().clear();
             s.root = root.into();
             s.progress = Some(progress.clone());
             s.index = None;
@@ -498,6 +504,8 @@ impl Service {
                 Ok(json!(path))
             }
             "cleanupProgress" => Ok(json!(self.done.load(Relaxed))),
+            "cleanupOpen" | "cleanupPage" | "cleanupSelect" | "cleanupReview" | "cleanupStop"
+            | "cleanupClose" => self.cleanup_view(cmd, a),
             "refresh" => self.refresh(a),
             "scan" => self.start(string(&a["path"])?),
             "progress" | "cancel" => {
@@ -537,11 +545,12 @@ impl Service {
                     index.search(string(&a["query"])?, string(&a["mode"])?, offset, 120)
                 };
                 if let Some(items) = page["items"].as_array_mut() {
+                    let protection = recycle::Protection::new();
                     for item in items {
                         if let Some((_, _, skipped)) = index.selection_info(number(&item["id"])?) {
                             item["skipped"] = json!(skipped);
                         }
-                        if recycle::blocked(string(&item["path"])?) {
+                        if protection.blocked(string(&item["path"])?) {
                             item["blocked"] = Value::Bool(true);
                         }
                     }
@@ -556,6 +565,7 @@ impl Service {
                 platform::reveal(&path)?;
                 Ok(Value::Null)
             }
+            "trash" | "deleteFiles" if a.get("token").is_some() => self.commit_selection(cmd, a),
             "trash" | "deleteFiles" => self.cleanup(a, cmd == "deleteFiles"),
             #[cfg(windows)]
             "programs" => system::programs(),
